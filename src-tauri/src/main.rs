@@ -196,9 +196,17 @@ fn percent_decode(s: &str) -> Option<String> {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default, rename_all = "camelCase")]
 struct Display {
+    heading_enabled: bool, // 見出しを出す (文字は残したまま隠せる)
     heading: String,
     heading_size: u32,
     episode_size: u32,
+    // 日付の行 (話数と時間の間)。日付は PC の今日の日付で、0 時を過ぎると変わる
+    date_enabled: bool,
+    date_year: bool,
+    date_month: bool,
+    date_day: bool,
+    date_weekday: bool, // 「(金)」を後ろに付ける
+    date_size: u32,
     font: String,
     bold: bool,
     size: u32,
@@ -215,9 +223,16 @@ struct Display {
 impl Default for Display {
     fn default() -> Self {
         Display {
+            heading_enabled: true,
             heading: String::new(),
             heading_size: 28,
             episode_size: 40,
+            date_enabled: false,
+            date_year: true,
+            date_month: true,
+            date_day: true,
+            date_weekday: false,
+            date_size: 28,
             font: "BIZ UDPGothic".into(),
             bold: true,
             size: 72,
@@ -350,6 +365,7 @@ impl Settings {
         let d = &mut self.display;
         d.heading_size = d.heading_size.clamp(8, 300);
         d.episode_size = d.episode_size.clamp(8, 300);
+        d.date_size = d.date_size.clamp(8, 300);
         d.size = d.size.clamp(8, 600);
         d.outline_width = d.outline_width.min(40);
         d.band_opacity = d.band_opacity.min(100);
@@ -1454,8 +1470,8 @@ fn main() {
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(window_title(app.handle(), "同時視聴タイマー"))
-                .inner_size(400.0, 290.0)
-                .min_inner_size(300.0, 230.0)
+                .inner_size(400.0, 312.0)
+                .min_inner_size(300.0, 250.0)
                 .always_on_top(on_top)
                 .theme(theme)
                 .data_directory(shared.data_dir.join("webview"))
@@ -1622,6 +1638,11 @@ mod tests {
         s.display.font = "Yu Gothic UI".into();
         s.display.color = "#12abef".into();
         s.display.size = 120;
+        s.display.heading_enabled = false;
+        s.display.date_enabled = true;
+        s.display.date_year = false;
+        s.display.date_weekday = true;
+        s.display.date_size = 36;
         s
     }
 
@@ -1656,6 +1677,20 @@ mod tests {
         assert!(settings_from_ini("[Display]\nheading=\"abc\\q\"\n").is_err());
         let s = settings_from_ini("[App]\nfutureKey=1\nport=50001\n[Future]\nx=y\n").expect("知らない項目は飛ばす");
         assert_eq!(s.port, 50001);
+    }
+
+    #[test]
+    fn older_ini_keeps_heading_and_hides_date() {
+        // 1.4.0 までの settings.ini には見出しと日付の切り替えが無い。見出しは出したまま、日付は出さない
+        let s = settings_from_ini("[Display]\nheading=見出し\nheadingSize=30\n").expect("読めるはず");
+        let d = &s.display;
+        assert!(d.heading_enabled && !d.date_enabled);
+        assert!(d.date_year && d.date_month && d.date_day && !d.date_weekday);
+        assert_eq!((d.heading.as_str(), d.heading_size, d.date_size), ("見出し", 30, 28));
+        let mut s = Settings::default();
+        s.display.date_size = 9999;
+        s.sanitize();
+        assert_eq!(s.display.date_size, 300);
     }
 
     // 1.2.0 の settings.json と同じ形 (値は作り物)
@@ -1777,9 +1812,9 @@ mod tests {
     fn state_display_keeps_old_names() {
         // OBS が読み込み済みの 1.2.0 のページは、display の項目を snake_case で読む
         let v = snake_keys(serde_json::to_value(Display::default()).expect("値"));
-        for k in ["heading", "heading_size", "episode_size", "font", "bold", "size", "color", "outline_color", "outline_width", "background", "band_color", "band_opacity", "align", "goal_color"] {
+        for k in ["heading_enabled", "date_enabled", "date_year", "date_month", "date_day", "date_weekday", "date_size", "heading", "heading_size", "episode_size", "font", "bold", "size", "color", "outline_color", "outline_width", "background", "band_color", "band_opacity", "align", "goal_color"] {
             assert!(v.get(k).is_some(), "{k} が無い");
         }
-        assert_eq!(v.as_object().map(|o| o.len()), Some(14));
+        assert_eq!(v.as_object().map(|o| o.len()), Some(21));
     }
 }

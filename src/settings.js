@@ -18,7 +18,22 @@
 
   const textIds = ['heading', 'font', 'color', 'outlineColor', 'goalColor', 'bandColor', 'background', 'align'];
   const HK_IDS = ['hkToggle', 'hkStart', 'hkPause', 'hkReset', 'hkEpUp', 'hkEpDown'];
-  const numIds = ['headingSize', 'episodeSize', 'size', 'outlineWidth', 'bandOpacity'];
+  const numIds = ['headingSize', 'episodeSize', 'dateSize', 'size', 'outlineWidth', 'bandOpacity'];
+  // 「出すもの」のチェック (見た目の設定に入る)。話数だけは「話数を出す」と同じ設定なので別に扱う
+  const showIds = ['headingEnabled', 'dateEnabled', 'dateYear', 'dateMonth', 'dateDay', 'dateWeekday'];
+  const DATE_PARTS = ['dateYear', 'dateMonth', 'dateDay', 'dateWeekday'];
+  function updateDateParts() {
+    const on = $('dateEnabled').checked;
+    for (const k of DATE_PARTS) $(k).disabled = !on;
+    document.querySelector('.date-parts').classList.toggle('off', !on);
+    const d = {};
+    for (const k of showIds) d[k] = $(k).checked;
+    const t = dateText(new Date(), d);
+    $('dateSample').textContent = on ? (t ? '今日なら「' + t + '」と出ます。' : '年・月・日・曜日をどれか選んでください。') : '';
+  }
+  // 「出すもの」の話数と、話数の節の「話数を出す」は同じ設定。どちらを変えてももう一方を合わせる
+  $('episodeShow').addEventListener('change', () => { $('episodeEnabled').checked = $('episodeShow').checked; });
+  $('episodeEnabled').addEventListener('change', () => { $('episodeShow').checked = $('episodeEnabled').checked; });
 
   function fill(s) {
     settings = s;
@@ -31,10 +46,13 @@
     $('resetHold').checked = s.resetHold;
     $('alwaysOnTop').checked = s.alwaysOnTop;
     $('episodeEnabled').checked = s.episodeEnabled;
+    $('episodeShow').checked = s.episodeEnabled;
     for (const k of HK_IDS) $(k).value = s[k];
     for (const k of textIds) $(k).value = s.display[k];
     for (const k of numIds) $(k).value = s.display[k];
     $('bold').checked = s.display.bold;
+    for (const k of showIds) $(k).checked = s.display[k];
+    updateDateParts();
     $('port').value = s.port;
     updateBandVisibility();
     $('soundsEnabled').checked = s.soundsEnabled;
@@ -301,6 +319,7 @@
     for (const k of textIds) s.display[k] = $(k).value;
     for (const k of numIds) { const v = parseInt($(k).value, 10); if (!isNaN(v)) s.display[k] = v; }
     s.display.bold = $('bold').checked;
+    for (const k of showIds) s.display[k] = $(k).checked;
     const port = parseInt($('port').value, 10);
     if (!isNaN(port) && port >= 1024 && port <= 65535) s.port = port;
     s.theme = $('theme').value;
@@ -358,6 +377,7 @@
   });
   form.addEventListener('change', (e) => {
     if (e.target.id === 'background') updateBandVisibility();
+    if (showIds.includes(e.target.id)) updateDateParts();
     if (e.target.id === 'episodeNow') { clearTimeout(epTimer); sendEpisode(); }
     if (isOwnSave(e.target)) scheduleSave();
   });

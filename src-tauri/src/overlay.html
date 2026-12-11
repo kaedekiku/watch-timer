@@ -18,6 +18,7 @@
 <div id="wrap" style="visibility: hidden">
   <div id="heading" class="line"><span class="back"></span><span class="front"></span></div>
   <div id="episode" class="line hidden"><span class="back"></span><span class="front"></span></div>
+  <div id="date" class="line hidden"><span class="back"></span><span class="front"></span></div>
   <div id="time" class="line"><span class="back">00:00:00</span><span class="front">00:00:00</span></div>
 </div>
 <script>
@@ -26,6 +27,7 @@
   const wrap = document.getElementById('wrap');
   const heading = document.getElementById('heading');
   const episode = document.getElementById('episode');
+  const date = document.getElementById('date');
   const time = document.getElementById('time');
   let snap = null;       // 最後に受け取った状態
   let snapAt = 0;        // 受け取ったときの performance.now()
@@ -44,6 +46,17 @@
       return s === 0 ? hms(0) : '-' + hms(s);
     }
     return hms(Math.floor(ms / 1000));
+  }
+  // 日付の行: PC の今日の日付。年・月・日は「/」でつなぎ、曜日は「(金)」の形で後ろに付ける
+  function dateText(now, d) {
+    if (!d.date_enabled) return '';
+    const parts = [];
+    if (d.date_year) parts.push(String(now.getFullYear()));
+    if (d.date_month) parts.push(pad(now.getMonth() + 1));
+    if (d.date_day) parts.push(pad(now.getDate()));
+    let t = parts.join('/');
+    if (d.date_weekday) t += '(' + '日月火水木金土'[now.getDay()] + ')';
+    return t;
   }
   function setText(el, text) {
     el.querySelector('.back').textContent = text;
@@ -69,16 +82,19 @@
     }
     heading.style.fontSize = d.heading_size + 'px';
     episode.style.fontSize = d.episode_size + 'px';
+    date.style.fontSize = (d.date_size || 28) + 'px';
     time.style.fontSize = d.size + 'px';
     episode.querySelector('.front').style.color = d.color;
-    for (const el of [heading, episode, time]) {
+    date.querySelector('.front').style.color = d.color;
+    for (const el of [heading, episode, date, time]) {
       const back = el.querySelector('.back');
       back.style.color = d.outline_color;
       back.style.webkitTextStroke = d.outline_width > 0 ? (d.outline_width * 2) + 'px ' + d.outline_color : '0';
     }
     heading.querySelector('.front').style.color = d.color;
     setText(heading, d.heading);
-    heading.classList.toggle('hidden', !d.heading);
+    // heading_enabled が無い (古いアプリの) ときは、これまでどおり文字があれば出す
+    heading.classList.toggle('hidden', !d.heading || d.heading_enabled === false);
   }
 
   // ---- 音 ----
@@ -213,6 +229,9 @@
       const ms = currentMs();
       const text = fmt(ms);
       if (time.dataset.text !== text) { time.dataset.text = text; setText(time, text); }
+      // 0 時を過ぎたら次の日になるよう、毎回作り直して変わったときだけ書き換える
+      const dt = dateText(new Date(), display);
+      if (date.dataset.text !== dt) { date.dataset.text = dt; setText(date, dt); date.classList.toggle('hidden', !dt); }
       const goal = snap.goal_ms > 0 && ms >= snap.goal_ms;
       time.querySelector('.front').style.color = goal ? display.goal_color : display.color;
     }

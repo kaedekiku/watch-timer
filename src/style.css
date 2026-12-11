@@ -49,6 +49,7 @@ body.main { display: flex; flex-direction: column; height: 100vh; padding: 12px 
 .time.goal { color: var(--goal); }
 .episode-row { display: flex; justify-content: center; align-items: center; gap: 12px; }
 .episode-row .episode { font-size: 18px; font-weight: 700; min-width: 5em; text-align: center; }
+.date { text-align: center; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .status { text-align: center; color: var(--muted); font-size: 12px; min-height: 1.2em; }
 .buttons { display: flex; gap: 8px; }
 .buttons .big { flex: 1; padding: 10px 0; font-size: 16px; font-weight: 700; }
@@ -99,6 +100,11 @@ body.settings { padding: 8px 18px 24px; }
 .settings .sound-file .uses { color: var(--muted); font-size: 12px; }
 .settings .sound-file.confirm .name { font-weight: 700; }
 .settings button.danger-button { color: var(--danger); border-color: var(--danger); }
+.settings .show-items { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 2px; }
+.settings .show-items .label { font-weight: 700; margin-right: 4px; }
+.settings .show-items label { display: inline-flex; align-items: center; gap: 4px; }
+.settings .date-parts { display: inline-flex; align-items: center; gap: 8px; }
+.settings .date-parts.off { opacity: .45; }
 .settings .danger { color: var(--error); }
 .preview { height: 170px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
   background-color: #777; background-image:

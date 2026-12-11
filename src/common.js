@@ -24,6 +24,18 @@ function setTheme(theme) { currentTheme = theme || 'system'; applyTheme(); }
 darkQuery.addEventListener('change', applyTheme);
 
 function pad2(n) { return String(n).padStart(2, '0'); }
+// 日付の行: PC の今日の日付。年・月・日は「/」でつなぎ、曜日は「(金)」の形で後ろに付ける
+// (OBS の表示用ページ overlay.html にも同じ書き方のものがある)
+function dateText(now, d) {
+  if (!d || !d.dateEnabled) return '';
+  const parts = [];
+  if (d.dateYear) parts.push(String(now.getFullYear()));
+  if (d.dateMonth) parts.push(pad2(now.getMonth() + 1));
+  if (d.dateDay) parts.push(pad2(now.getDate()));
+  let t = parts.join('/');
+  if (d.dateWeekday) t += '(' + '日月火水木金土'[now.getDay()] + ')';
+  return t;
+}
 function hms(total) {
   const h = Math.floor(total / 3600), m = Math.floor(total / 60) % 60, s = total % 60;
   return pad2(h) + ':' + pad2(m) + ':' + pad2(s);

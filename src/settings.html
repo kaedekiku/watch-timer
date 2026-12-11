@@ -64,12 +64,27 @@
   <div id="hkErrors" class="error"></div>
 
   <h2>見た目</h2>
+  <div class="show-items">
+    <span class="label">出すもの</span>
+    <label><input id="headingEnabled" type="checkbox"> 見出し</label>
+    <label><input id="episodeShow" type="checkbox"> 話数</label>
+    <label><input id="dateEnabled" type="checkbox"> 日付</label>
+    <span class="date-parts">(
+      <label><input id="dateYear" type="checkbox"> 年</label>
+      <label><input id="dateMonth" type="checkbox"> 月</label>
+      <label><input id="dateDay" type="checkbox"> 日</label>
+      <label><input id="dateWeekday" type="checkbox"> 曜日</label>
+    )</span>
+  </div>
+  <p class="note">上から見出し・話数・日付・時間の順に並びます。時間はいつも出ます。日付は PC の今日の日付で、0 時を過ぎると次の日になります。タイマーの窓にも出ます。<span id="dateSample"></span></p>
   <label class="row"><span>見出しの文字</span>
     <input id="heading" type="text" placeholder="例: 同時視聴中">
-    <small>数字の上に出ます。空なら出ません。</small></label>
+    <small>いちばん上に出ます。空のときと、「出すもの」の見出しを外したときは出ません。</small></label>
   <label class="row"><span>見出しの大きさ (px)</span><input id="headingSize" type="number" min="8" max="300"></label>
   <label class="row"><span>話数の大きさ (px)</span><input id="episodeSize" type="number" min="8" max="300">
-    <small>見出しの下、時間の上に「第3話」の形で出ます。</small></label>
+    <small>見出しの下に「第3話」の形で出ます。</small></label>
+  <label class="row"><span>日付の大きさ (px)</span><input id="dateSize" type="number" min="8" max="300">
+    <small>話数の下、時間の上に「2026/12/11」の形で出ます。</small></label>
   <label class="row"><span>フォント</span>
     <input id="font" type="text" list="fonts">
     <datalist id="fonts">

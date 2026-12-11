@@ -1,6 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const timeEl = $('time'), statusEl = $('status');
+  const timeEl = $('time'), statusEl = $('status'), dateEl = $('date');
   const toggleBtn = $('toggle'), startBtn = $('start'), pauseBtn = $('pause'), resetBtn = $('reset');
   let snap = null, snapAt = 0, settings = null, port = 0;
 
@@ -38,6 +38,9 @@
       const ms = currentMs();
       const text = fmtMs(ms);
       if (timeEl.textContent !== text) timeEl.textContent = text;
+      // 日付は OBS と同じものを出す (0 時を過ぎたら次の日になる)
+      const dt = settings ? dateText(new Date(), settings.display) : '';
+      if (dateEl.textContent !== dt) { dateEl.textContent = dt; dateEl.hidden = !dt; }
       const goal = settings && settings.goalSec > 0 && ms >= settings.goalSec * 1000;
       timeEl.classList.toggle('goal', !!goal);
       timeEl.classList.toggle('negative', ms < 0 && text.startsWith('-'));
