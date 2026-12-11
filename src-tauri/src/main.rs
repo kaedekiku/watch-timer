@@ -1282,6 +1282,80 @@ fn remove_sound_file(data_dir: &std::path::Path, file: &str) -> Result<(), Strin
     std::fs::remove_file(data_dir.join("sounds").join(file)).map_err(|e| format!("音源を消せませんでした: {e}"))
 }
 
+/// PC に入っているフォントの一覧 (設定の窓のフォントのプルダウン)。
+/// name は CSS に書く英語の名前、label は日本語の名前があればそれ (無ければ name)
+#[derive(Serialize, Clone, PartialEq, Debug)]
+struct FontName {
+    name: String,
+    label: String,
+}
+
+#[tauri::command]
+fn list_fonts(window: tauri::Window) -> Result<Vec<FontName>, String> {
+    allow(window.label(), SETTINGS)?;
+    let fonts = system_fonts()?;
+    log(&format!("フォントの一覧 {} 件", fonts.len()));
+    Ok(fonts)
+}
+
+#[cfg(windows)]
+fn system_fonts() -> Result<Vec<FontName>, String> {
+    use windows::core::{BOOL, HSTRING};
+    use windows::Win32::Graphics::DirectWrite::{DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteLocalizedStrings, DWRITE_FACTORY_TYPE_SHARED};
+
+    // 決めた言語の名前を取る。その言語が無ければ None
+    fn name_in(names: &IDWriteLocalizedStrings, locale: &str) -> Option<String> {
+        let (mut index, mut exists) = (0u32, BOOL(0));
+        // SAFETY: names は有効な COM の参照で、index と exists は書き込める場所を指す
+        unsafe { names.FindLocaleName(&HSTRING::from(locale), &mut index, &mut exists) }.ok()?;
+        if !exists.as_bool() {
+            return None;
+        }
+        // SAFETY: index は FindLocaleName が返した有効な番号。buf は長さ + 終端の分ある
+        let len = unsafe { names.GetStringLength(index) }.ok()? as usize;
+        let mut buf = vec![0u16; len + 1];
+        unsafe { names.GetString(index, &mut buf) }.ok()?;
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+
+    let err = |e: windows::core::Error| format!("フォントの一覧を読めませんでした: {e}");
+    // SAFETY: DirectWrite の公開の API を、決められた引数で呼ぶだけ
+    let collection = unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(err)?;
+        let mut c: Option<IDWriteFontCollection> = None;
+        factory.GetSystemFontCollection(&mut c, false).map_err(err)?;
+        c.ok_or("フォントの一覧を読めませんでした")?
+    };
+    let mut out = Vec::new();
+    // SAFETY: 数と番号は collection 自身が返したもの
+    for i in 0..unsafe { collection.GetFontFamilyCount() } {
+        let Ok(names) = (unsafe { collection.GetFontFamily(i).and_then(|f| f.GetFamilyNames()) }) else { continue };
+        let first = || {
+            let len = unsafe { names.GetStringLength(0) }.ok()? as usize;
+            let mut buf = vec![0u16; len + 1];
+            unsafe { names.GetString(0, &mut buf) }.ok()?;
+            Some(String::from_utf16_lossy(&buf[..len]))
+        };
+        let Some(name) = name_in(&names, "en-us").or_else(first) else { continue };
+        let label = name_in(&names, "ja-jp").unwrap_or_else(|| name.clone());
+        out.push(FontName { name, label });
+    }
+    Ok(clean_font_list(out))
+}
+
+#[cfg(not(windows))]
+fn system_fonts() -> Result<Vec<FontName>, String> {
+    Err("フォントの一覧は Windows でだけ読めます".into())
+}
+
+/// 縦書き用 (@ で始まる) と、CSS に書けない名前を外し、日本語の名前の順に並べて重なりを消す
+fn clean_font_list(mut v: Vec<FontName>) -> Vec<FontName> {
+    v.retain(|f| !f.name.is_empty() && !f.name.starts_with('@') && !f.name.chars().any(|c| matches!(c, ';' | '{' | '}' | '<' | '>' | '"')));
+    v.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()).then(a.name.cmp(&b.name)));
+    v.dedup_by(|a, b| a.name == b.name);
+    v
+}
+
 /// 「OBS で鳴らす」: OBS の表示用ページに、次の問い合わせで鳴らしてもらう。
 /// OBS の表示用ページが 2 秒以内に来ていれば true
 #[tauri::command]
@@ -1461,6 +1535,7 @@ fn main() {
             list_sounds,
             import_sound,
             delete_sound,
+            list_fonts,
             test_sound_obs
         ])
         .setup(move |app| {
@@ -1796,6 +1871,22 @@ mod tests {
         assert!(remove_sound_file(&dir, "../settings.ini").is_err());
         assert!(dir.join("settings.ini").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn font_list_is_cleaned() {
+        let f = |n: &str, l: &str| FontName { name: n.into(), label: l.into() };
+        let v = clean_font_list(vec![f("Yu Gothic", "游ゴシック"), f("@Yu Gothic", "@游ゴシック"), f("Arial", "Arial"), f("Bad\"Font", "Bad"), f("Arial", "Arial"), f("", "x")]);
+        assert_eq!(v, vec![f("Arial", "Arial"), f("Yu Gothic", "游ゴシック")]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn system_fonts_can_be_read() {
+        // Windows には必ず入っているフォントがある
+        let v = system_fonts().expect("読めるはず");
+        assert!(v.iter().any(|f| f.name == "Arial" || f.name == "Segoe UI"), "{} 件", v.len());
+        assert!(v.iter().all(|f| !f.name.starts_with('@')));
     }
 
     #[test]

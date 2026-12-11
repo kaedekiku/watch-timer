@@ -86,13 +86,8 @@
   <label class="row"><span>日付の大きさ (px)</span><input id="dateSize" type="number" min="8" max="300">
     <small>話数の下、時間の上に「2026/12/11」の形で出ます。</small></label>
   <label class="row"><span>フォント</span>
-    <input id="font" type="text" list="fonts">
-    <datalist id="fonts">
-      <option value="BIZ UDPGothic"><option value="BIZ UDGothic"><option value="Yu Gothic UI"><option value="Yu Gothic">
-      <option value="Meiryo"><option value="Noto Sans JP"><option value="M PLUS Rounded 1c"><option value="Segoe UI">
-      <option value="Consolas"><option value="Impact">
-    </datalist>
-    <small>PC に入っているフォントの名前を入れます。</small></label>
+    <select id="font"></select>
+    <small id="fontNote">この PC に入っているフォントから選びます。</small></label>
   <label class="check"><input id="bold" type="checkbox"> 太字</label>
   <label class="row"><span>数字の大きさ (px)</span><input id="size" type="number" min="8" max="600"></label>
   <div class="colors">

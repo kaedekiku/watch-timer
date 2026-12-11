@@ -4082,7 +4082,7 @@ dependencies = [
 
 [[package]]
 name = "watch-timer"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "chrono",
  "serde",
@@ -4091,6 +4091,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
+ "windows",
 ]
 
 [[package]]

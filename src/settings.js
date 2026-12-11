@@ -35,8 +35,32 @@
   $('episodeShow').addEventListener('change', () => { $('episodeEnabled').checked = $('episodeShow').checked; });
   $('episodeEnabled').addEventListener('change', () => { $('episodeShow').checked = $('episodeEnabled').checked; });
 
+  // フォントのプルダウン: PC に入っているフォント (list_fonts) を並べる。
+  // 読めなかったときは、よく使うフォントだけを並べる
+  const FALLBACK_FONTS = ['BIZ UDPGothic', 'BIZ UDGothic', 'Yu Gothic UI', 'Yu Gothic', 'Meiryo', 'Segoe UI', 'Consolas', 'Impact']
+    .map((n) => ({ name: n, label: n }));
+  let fontList = [];
+  async function loadFonts() {
+    try {
+      fontList = await invoke('list_fonts');
+    } catch (e) {
+      console.warn(e);
+      fontList = FALLBACK_FONTS;
+      $('fontNote').textContent = 'フォントの一覧を読めなかったので、よく使うものだけを出しています: ' + e;
+    }
+  }
+  function fillFonts(current) {
+    const sel = $('font');
+    sel.textContent = '';
+    for (const f of fontList) sel.add(new Option(f.label === f.name ? f.name : f.label + '(' + f.name + ')', f.name));
+    // 設定のフォントが一覧に無いとき(別の PC で入れた設定など)も、消さずに選べるようにしておく
+    if (current && !fontList.some((f) => f.name === current)) sel.add(new Option(current + '(この PC に見つかりません)', current), 0);
+    sel.value = current;
+  }
+
   function fill(s) {
     settings = s;
+    fillFonts(s.display.font);
     setTheme(s.theme);
     $('theme').value = s.theme;
     $('logKeepDays').value = s.logKeepDays;
@@ -427,6 +451,7 @@
     runningPort = all.port;
     $('version').textContent = '版 ' + all.version;
     soundList = await invoke('list_sounds');
+    await loadFonts();
     fill(all.settings);
     $('episodeNow').value = all.snapshot.episode;
     showHotkeyErrors(all.hotkeyErrors);
