@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>同時視聴タイマー</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="main">
+  <div id="episodeRow" class="episode-row" hidden>
+    <button id="epDown" class="small" title="話数を 1 つ戻す">-1</button>
+    <span id="episode" class="episode">第1話</span>
+    <button id="epUp" class="small" title="話数を 1 つ進める">+1</button>
+  </div>
+  <div id="time" class="time">00:00:00</div>
+  <div id="status" class="status">停止中</div>
+  <div class="buttons">
+    <button id="toggle" class="big">開始</button>
+    <button id="start" class="big">開始</button>
+    <button id="pause" class="big">一時停止</button>
+    <button id="reset" class="big hold"><span class="fill"></span><span class="label">リセット</span></button>
+  </div>
+  <div id="hint" class="hint"></div>
+  <div class="foot">
+    <span class="url" id="url" title="OBS のブラウザソースに入れる URL"></span>
+    <button id="copy" class="small">URL をコピー</button>
+    <button id="openSettings" class="small">設定</button>
+  </div>
+  <div id="error" class="error"></div>
+<script src="common.js"></script>
+<script src="main.js"></script>
+</body>
+</html>

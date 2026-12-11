@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>同時視聴タイマー - 設定</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="settings">
+<form id="form" autocomplete="off" onsubmit="return false">
+  <h2>OBS での見え方</h2>
+  <div class="preview" id="previewBox"><iframe id="preview" title="OBS に映る見え方"></iframe></div>
+  <p class="note" id="urlNote"></p>
+
+  <h2>タイマー</h2>
+  <label class="row"><span>開始前のカウントダウン</span>
+    <input id="countdown" type="text" placeholder="例: 5:00" inputmode="numeric">
+    <small>分:秒 で入力(最大 30:00)。空か 0 ならカウントダウンなし。リセットするとこの時間に戻ります。</small></label>
+  <label class="row"><span>目標の時間</span>
+    <input id="goal" type="text" placeholder="例: 0:24:00" inputmode="numeric">
+    <small>時:分:秒 か 分:秒 で入力。この時間を過ぎると数字の色が変わります。空なら使いません。</small></label>
+  <label class="row"><span>ボタンの形</span>
+    <select id="buttonStyle">
+      <option value="toggle">1 つのボタンで開始と一時停止を切り替える</option>
+      <option value="split">開始と一時停止を別のボタンにする</option>
+    </select></label>
+  <label class="check"><input id="resetHold" type="checkbox"> リセットは 1 秒長押しにする(ボタンとホットキーの両方)</label>
+  <label class="check"><input id="alwaysOnTop" type="checkbox"> タイマーの窓を常に最前面に出す</label>
+
+  <h2>話数</h2>
+  <label class="check"><input id="episodeEnabled" type="checkbox"> 話数を出す(一度でも動かした後にリセットすると 1 つ進みます)</label>
+  <label class="row"><span>今の話数</span>
+    <input id="episodeNow" type="number" min="0" max="9999">
+    <small>ここで直すと、OBS の表示もすぐ変わります。</small></label>
+
+  <h2>音(OBS で鳴らします)</h2>
+  <label class="check"><input id="soundsEnabled" type="checkbox"> 音を鳴らす</label>
+  <p class="note">決めた時刻になると、OBS のブラウザソースから音を鳴らします。時刻は、開始前なら「-1:00」(1 分前)、開始後なら「0:30:00」(30 分たったとき)の形で入れます。音源は data\sounds にコピーして使います。</p>
+  <div id="slots"></div>
+  <button type="button" class="small" id="addSlot">+ スロットを足す</button>
+
+  <h3>カウント(開始の直前に 1 秒ごとに別の音)</h3>
+  <label class="check"><input id="countEnabled" type="checkbox"> カウントを鳴らす</label>
+  <div class="count-head">
+    <label><span>始める秒数</span><select id="countFrom"></select></label>
+    <label class="vol"><span>音量</span><input id="countVolume" type="range" min="0" max="100"><output id="countVolumeOut"></output></label>
+  </div>
+  <div id="countRows"></div>
+  <p class="note">「0」は開始の瞬間(00:00:00 になったとき)に鳴ります。音源を選ばなかった秒は鳴りません。</p>
+
+  <h3>取り込んだ音源</h3>
+  <p class="note">data\sounds に入っている音源です。消すと、その音源を選んでいたスロットとカウントは「(音源なし)」になります。</p>
+  <div id="soundFiles"></div>
+  <div id="soundMsg" class="note"></div>
+  <input id="soundFile" type="file" accept="audio/*,.mp3,.wav,.ogg,.oga,.opus,.m4a,.aac,.flac,.webm" hidden>
+
+  <h2>ホットキー(アプリが裏にあっても効きます)</h2>
+  <p class="note">欄をクリックしてキーを押すと登録します。Backspace で消し、Esc でやめます。</p>
+  <div class="hk"><span>開始/一時停止</span><input id="hkToggle" class="hkin" readonly><button type="button" class="small clear" data-for="hkToggle">消す</button></div>
+  <div class="hk"><span>開始</span><input id="hkStart" class="hkin" readonly><button type="button" class="small clear" data-for="hkStart">消す</button></div>
+  <div class="hk"><span>一時停止</span><input id="hkPause" class="hkin" readonly><button type="button" class="small clear" data-for="hkPause">消す</button></div>
+  <div class="hk"><span>リセット</span><input id="hkReset" class="hkin" readonly><button type="button" class="small clear" data-for="hkReset">消す</button></div>
+  <div class="hk"><span>話数 +1</span><input id="hkEpUp" class="hkin" readonly><button type="button" class="small clear" data-for="hkEpUp">消す</button></div>
+  <div class="hk"><span>話数 -1</span><input id="hkEpDown" class="hkin" readonly><button type="button" class="small clear" data-for="hkEpDown">消す</button></div>
+  <div id="hkErrors" class="error"></div>
+
+  <h2>見た目</h2>
+  <label class="row"><span>見出しの文字</span>
+    <input id="heading" type="text" placeholder="例: 同時視聴中">
+    <small>数字の上に出ます。空なら出ません。</small></label>
+  <label class="row"><span>見出しの大きさ (px)</span><input id="headingSize" type="number" min="8" max="300"></label>
+  <label class="row"><span>話数の大きさ (px)</span><input id="episodeSize" type="number" min="8" max="300">
+    <small>見出しの下、時間の上に「第3話」の形で出ます。</small></label>
+  <label class="row"><span>フォント</span>
+    <input id="font" type="text" list="fonts">
+    <datalist id="fonts">
+      <option value="BIZ UDPGothic"><option value="BIZ UDGothic"><option value="Yu Gothic UI"><option value="Yu Gothic">
+      <option value="Meiryo"><option value="Noto Sans JP"><option value="M PLUS Rounded 1c"><option value="Segoe UI">
+      <option value="Consolas"><option value="Impact">
+    </datalist>
+    <small>PC に入っているフォントの名前を入れます。</small></label>
+  <label class="check"><input id="bold" type="checkbox"> 太字</label>
+  <label class="row"><span>数字の大きさ (px)</span><input id="size" type="number" min="8" max="600"></label>
+  <div class="colors">
+    <label><span>文字の色</span><input id="color" type="color"></label>
+    <label><span>縁取りの色</span><input id="outlineColor" type="color"></label>
+    <label><span>目標を過ぎた後の色</span><input id="goalColor" type="color"></label>
+  </div>
+  <label class="row"><span>縁取りの太さ (px)</span><input id="outlineWidth" type="number" min="0" max="40"></label>
+  <label class="row"><span>背景</span>
+    <select id="background"><option value="none">透明</option><option value="band">帯を敷く</option></select></label>
+  <div class="colors band-only">
+    <label><span>帯の色</span><input id="bandColor" type="color"></label>
+    <label><span>帯の濃さ (%)</span><input id="bandOpacity" type="number" min="0" max="100"></label>
+  </div>
+  <label class="row"><span>揃え</span>
+    <select id="align"><option value="left">左</option><option value="center">中央</option><option value="right">右</option></select></label>
+
+  <h2>そのほか</h2>
+  <label class="row"><span>画面の色</span>
+    <select id="theme">
+      <option value="system">Windows の設定に合わせる</option>
+      <option value="light">ライト</option>
+      <option value="dark">ダーク</option>
+    </select>
+    <small>この窓とタイマーの窓の色です。OBS での見た目は上の「見た目」で決めます。</small></label>
+  <label class="row"><span>ポート番号</span><input id="port" type="number" min="1024" max="65535">
+    <small>OBS 用の URL の番号です。変えたらアプリを開き直してください。</small></label>
+  <label class="row"><span>ログを残す日数</span><input id="logKeepDays" type="number" min="1" max="365">
+    <small>data\eventlog に日ごとに残す動作の記録の日数です。過ぎたものは次の起動のときに消します。</small></label>
+  <p id="saved" class="note saved"></p>
+
+  <h2>情報</h2>
+  <div class="about">
+    <p>同時視聴タイマー <span id="version"></span></p>
+    <p>ライセンス: MIT License(配布の ZIP の LICENSE.txt)</p>
+    <p>このアプリには、第三者が作ったライブラリが入っています。ライセンスの本文と著作権の表示は、配布の ZIP の THIRD_PARTY_LICENSES.txt と、下のボタンで見られます。</p>
+    <button type="button" class="small" id="showLicenses">サードパーティライセンスを見る</button>
+    <pre id="licenses" hidden></pre>
+  </div>
+</form>
+<script src="common.js"></script>
+<script src="settings.js"></script>
+</body>
+</html>

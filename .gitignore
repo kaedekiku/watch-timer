@@ -1,0 +1,27 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Node
+node_modules/
+
+# Rust のビルド
+src-tauri/target/
+src-tauri/gen/
+
+# 動かしたときにできるもの (Portable 形式で exe の隣に作る。設定・状態・ログ・音源・WebView2 のデータ)
+data/
+src-tauri/data/
+
+# 手元でビルドした exe と、入れ替える前の新しい版 (配布は GitHub Actions が作る)
+/WatchTimer.exe
+/update/
+
+# 公開しないメモ
+/private-notes/
+
+# 一時ファイル
+*.tmp
+_temp*

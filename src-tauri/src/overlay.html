@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>同時視聴タイマー (OBS 表示用)</title>
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  body { display: flex; width: 100vw; height: 100vh; align-items: center; }
+  #wrap { display: inline-flex; flex-direction: column; box-sizing: border-box; border-radius: 14px; }
+  .line { position: relative; white-space: pre; line-height: 1.15; font-variant-numeric: tabular-nums; }
+  /* 縁取りは後ろの層に描き、文字は前の層に重ねる(縁が文字の内側に食い込まないように) */
+  .line .back, .line .front { display: block; }
+  .line .front { position: absolute; left: 0; top: 0; right: 0; }
+  .line.hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="wrap" style="visibility: hidden">
+  <div id="heading" class="line"><span class="back"></span><span class="front"></span></div>
+  <div id="episode" class="line hidden"><span class="back"></span><span class="front"></span></div>
+  <div id="time" class="line"><span class="back">00:00:00</span><span class="front">00:00:00</span></div>
+</div>
+<script>
+(() => {
+  const body = document.body;
+  const wrap = document.getElementById('wrap');
+  const heading = document.getElementById('heading');
+  const episode = document.getElementById('episode');
+  const time = document.getElementById('time');
+  let snap = null;       // 最後に受け取った状態
+  let snapAt = 0;        // 受け取ったときの performance.now()
+  let alive = false;     // アプリとつながっているか
+  let lastDisplay = '';
+  let display = null;
+
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function hms(total) {
+    const h = Math.floor(total / 3600), m = Math.floor(total / 60) % 60, s = total % 60;
+    return pad(h) + ':' + pad(m) + ':' + pad(s);
+  }
+  function fmt(ms) {
+    if (ms < 0) {
+      const s = Math.ceil(-ms / 1000);
+      return s === 0 ? hms(0) : '-' + hms(s);
+    }
+    return hms(Math.floor(ms / 1000));
+  }
+  function setText(el, text) {
+    el.querySelector('.back').textContent = text;
+    el.querySelector('.front').textContent = text;
+  }
+  function hexToRgba(hex, alpha) {
+    const n = parseInt(hex.slice(1), 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')';
+  }
+  function applyDisplay(d) {
+    display = d;
+    body.style.justifyContent = d.align === 'left' ? 'flex-start' : d.align === 'right' ? 'flex-end' : 'center';
+    wrap.style.alignItems = d.align === 'left' ? 'flex-start' : d.align === 'right' ? 'flex-end' : 'center';
+    wrap.style.textAlign = d.align;
+    wrap.style.fontFamily = '"' + d.font + '", "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", sans-serif';
+    wrap.style.fontWeight = d.bold ? '700' : '400';
+    if (d.background === 'band') {
+      wrap.style.background = hexToRgba(d.band_color, d.band_opacity / 100);
+      wrap.style.padding = Math.round(d.size * 0.12) + 'px ' + Math.round(d.size * 0.3) + 'px';
+    } else {
+      wrap.style.background = 'transparent';
+      wrap.style.padding = (d.outline_width) + 'px';
+    }
+    heading.style.fontSize = d.heading_size + 'px';
+    episode.style.fontSize = d.episode_size + 'px';
+    time.style.fontSize = d.size + 'px';
+    episode.querySelector('.front').style.color = d.color;
+    for (const el of [heading, episode, time]) {
+      const back = el.querySelector('.back');
+      back.style.color = d.outline_color;
+      back.style.webkitTextStroke = d.outline_width > 0 ? (d.outline_width * 2) + 'px ' + d.outline_color : '0';
+    }
+    heading.querySelector('.front').style.color = d.color;
+    setText(heading, d.heading);
+    heading.classList.toggle('hidden', !d.heading);
+  }
+
+  // ---- 音 ----
+  // ?preview=1 は設定の窓の見本。見本では鳴らさない(OBS と二重に鳴るため)
+  // ?silent=1 は鳴らす判定だけして音は出さない(動作の確認用。window.__wtSound に記録が残る)
+  const params = new URLSearchParams(location.search);
+  const PREVIEW = params.get('preview') === '1';
+  const SILENT = params.get('silent') === '1';
+  const LATE_MS = 1000;        // これより遅れた音は鳴らさない(止まっていた後にまとめて鳴らないように)
+  const debug = window.__wtSound = { fired: [], skipped: [], errors: [], ctx: '' };
+  let ctx = null;
+  const buffers = new Map();   // 音源の名前 → デコード済みの音 (読み込み中は Promise)
+  let cues = [];
+  let fired = new Map();       // 鳴らした(または飛ばした)合図の key → at_ms
+  let lastMs = null;
+  let lastTestSeq = null;
+
+  function audio() {
+    if (!ctx) ctx = new AudioContext();
+    if (ctx.state === 'suspended') ctx.resume().catch((e) => debug.errors.push('resume: ' + e));
+    debug.ctx = ctx.state;
+    return ctx;
+  }
+  function load(file) {
+    if (buffers.has(file)) return buffers.get(file);
+    const p = fetch('/sound/' + encodeURIComponent(file), { cache: 'no-store' })
+      .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
+      .then((b) => audio().decodeAudioData(b))
+      .then((buf) => { buffers.set(file, buf); return buf; })
+      .catch((e) => { buffers.delete(file); debug.errors.push(file + ': ' + e); return null; });
+    buffers.set(file, p);
+    return p;
+  }
+  async function play(file, volume, why) {
+    let buf = buffers.get(file);
+    if (!buf || buf instanceof Promise) buf = await load(file);
+    if (!buf) return;
+    debug.fired.push({ why, file, volume, at: Math.round(currentMs()), t: Date.now() });
+    if (debug.fired.length > 200) debug.fired.shift();
+    if (SILENT) return;
+    const c = audio();
+    const src = c.createBufferSource();
+    const gain = c.createGain();
+    gain.gain.value = Math.max(0, Math.min(100, volume)) / 100;
+    src.buffer = buf;
+    src.connect(gain).connect(c.destination);
+    src.start();
+  }
+  function setCues(list) {
+    cues = list || [];
+    for (const q of cues) load(q.file);   // 前もって読み込んでおく(鳴らすときに遅れないように)
+  }
+  function checkCues() {
+    if (PREVIEW || !snap) return;
+    const ms = currentMs();
+    // 戻った(リセットなど)ら、今より先の合図は鳴らしていないことにする。
+    // 止まっている間は今の時刻ちょうどの合図も戻す(リセットで戻った先の合図をもう一度鳴らすため)。
+    // 動いている間は、問い合わせのたびの小さなずれで二重に鳴らないよう 300ms の余裕をみる
+    const edge = snap.running ? ms + 300 : ms;
+    for (const [key, at] of fired) if (at > edge || (!snap.running && at === ms)) fired.delete(key);
+    if (lastMs === null) { lastMs = ms; return; }   // 開いた直後は鳴らさない
+    if (snap.running) {
+      for (const q of cues) {
+        if (fired.has(q.key)) continue;
+        if (q.at_ms > lastMs && q.at_ms <= ms) {
+          fired.set(q.key, q.at_ms);
+          if (ms - q.at_ms <= LATE_MS) play(q.file, q.volume, q.key);
+          else debug.skipped.push({ key: q.key, late: Math.round(ms - q.at_ms) });
+        }
+      }
+      lastMs = ms;
+    } else {
+      // 止まっている間は「今の 1 ミリ秒前」にしておき、動かした瞬間の時刻の合図も鳴るようにする
+      lastMs = ms - 1;
+    }
+  }
+  function checkTest(t) {
+    if (PREVIEW || !t) return;
+    if (lastTestSeq === null) { lastTestSeq = t.seq; return; }   // 開いた直後に前の試し鳴らしを鳴らさない
+    if (t.seq !== lastTestSeq) {
+      lastTestSeq = t.seq;
+      if (t.file) play(t.file, t.volume, 'test');
+    }
+  }
+
+  // アプリとつながらない状態が続いたら、表示を消す(アプリを閉じたら OBS に残らないように)
+  const HIDE_AFTER_MS = 1000;
+  let failedSince = 0;
+  let version = null;
+  function setVisible(on) { wrap.style.visibility = on ? 'visible' : 'hidden'; }
+
+  async function poll() {
+    try {
+      const r = await fetch(PREVIEW ? '/state?preview=1' : '/state', { cache: 'no-store' });
+      const s = await r.json();
+      // アプリが新しい版に変わっていたら、このページも読み込み直して新しい版にする
+      if (s.version) {
+        if (version === null) version = s.version;
+        else if (version !== s.version) { location.reload(); return; }
+      }
+      snap = s; snapAt = performance.now(); alive = true;
+      failedSince = 0;
+      setVisible(true);
+      if (!PREVIEW) {
+        const ck = JSON.stringify(s.sounds);
+        if (ck !== debug.cueKey) { debug.cueKey = ck; setCues(s.sounds); }
+        checkTest(s.test);
+      }
+      const key = JSON.stringify(s.display);
+      if (key !== lastDisplay) { lastDisplay = key; applyDisplay(s.display); }
+      const epText = s.episode_enabled ? '第' + s.episode + '話' : '';
+      if (episode.dataset.text !== epText) {
+        episode.dataset.text = epText;
+        setText(episode, epText);
+        episode.classList.toggle('hidden', !epText);
+      }
+    } catch (e) {
+      // つながらなくなったら時間を止め、1 秒たってもつながらなければ表示を消す。つながり直せばまた出す
+      if (alive && snap) { snap = Object.assign({}, snap, { elapsed_ms: currentMs(), running: false }); }
+      alive = false;
+      if (!failedSince) failedSince = performance.now();
+      if (performance.now() - failedSince >= HIDE_AFTER_MS) setVisible(false);
+    }
+    setTimeout(poll, alive ? 200 : 500);
+  }
+  function currentMs() {
+    if (!snap) return 0;
+    return snap.running ? snap.elapsed_ms + (performance.now() - snapAt) : snap.elapsed_ms;
+  }
+  function frame() {
+    if (snap && display) {
+      const ms = currentMs();
+      const text = fmt(ms);
+      if (time.dataset.text !== text) { time.dataset.text = text; setText(time, text); }
+      const goal = snap.goal_ms > 0 && ms >= snap.goal_ms;
+      time.querySelector('.front').style.color = goal ? display.goal_color : display.color;
+    }
+    checkCues();
+    requestAnimationFrame(frame);
+  }
+  poll();
+  requestAnimationFrame(frame);
+  // 描画が間引かれても合図を逃さないよう、別に 20ms ごとにも確かめる
+  if (!PREVIEW) setInterval(checkCues, 20);
+})();
+</script>
+</body>
+</html>

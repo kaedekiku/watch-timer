@@ -1,0 +1,12 @@
+{
+  "name": "watch-timer",
+  "private": true,
+  "version": "1.4.0",
+  "license": "MIT",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

@@ -1,0 +1,113 @@
+/* 画面の色: 設定の「画面の色」で data-theme を決める。決まる前は Windows の設定に合わせる */
+:root {
+  color-scheme: light;
+  --bg: #f4f5f7;
+  --panel: #ffffff;
+  --line: #b9bec9;
+  --text: #1d1f24;
+  --muted: #555b67;
+  --accent: #2563d9;
+  --danger: #c42b22;
+  --negative: #1d55b0;
+  --goal: #8a5300;
+  --error: #b3261e;
+  --ok: #1e6b2a;
+  --running-bg: #fff1cf;
+  --running-line: #b08420;
+  --recording-bg: #dce7ff;
+  --hold-fill: rgba(196, 43, 34, .30);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #1c1d22; --panel: #26282f; --line: #4a4e5a; --text: #e9eaee; --muted: #a3a6b3; --accent: #4f8cff;
+    --danger: #ff8a80; --negative: #9fc3ff; --goal: #ffd54a; --error: #ff8a80; --ok: #8fd18f;
+    --running-bg: #3a3220; --running-line: #8a6d2a; --recording-bg: #1f2b45; --hold-fill: rgba(229, 83, 75, .45);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1c1d22; --panel: #26282f; --line: #4a4e5a; --text: #e9eaee; --muted: #a3a6b3; --accent: #4f8cff;
+  --danger: #ff8a80; --negative: #9fc3ff; --goal: #ffd54a; --error: #ff8a80; --ok: #8fd18f;
+  --running-bg: #3a3220; --running-line: #8a6d2a; --recording-bg: #1f2b45; --hold-fill: rgba(229, 83, 75, .45);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text);
+  font-family: "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", sans-serif; font-size: 14px; }
+[hidden] { display: none !important; }
+button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .4; cursor: default; }
+button.small { padding: 4px 10px; font-size: 12px; }
+
+/* ---- メイン窓 ---- */
+body.main { display: flex; flex-direction: column; height: 100vh; padding: 12px 14px; gap: 6px; user-select: none; }
+.time { font-size: clamp(32px, 15vw, 96px); font-weight: 700; text-align: center; line-height: 1.1;
+  font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+.time.negative { color: var(--negative); }
+.time.goal { color: var(--goal); }
+.episode-row { display: flex; justify-content: center; align-items: center; gap: 12px; }
+.episode-row .episode { font-size: 18px; font-weight: 700; min-width: 5em; text-align: center; }
+.status { text-align: center; color: var(--muted); font-size: 12px; min-height: 1.2em; }
+.buttons { display: flex; gap: 8px; }
+.buttons .big { flex: 1; padding: 10px 0; font-size: 16px; font-weight: 700; }
+#toggle.running { background: var(--running-bg); border-color: var(--running-line); }
+.hold { position: relative; overflow: hidden; }
+.hold .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--hold-fill); }
+.hold .label { position: relative; }
+.hold.holding .fill { width: 100%; transition: width 1s linear; }
+.hint { text-align: right; color: var(--muted); font-size: 11px; min-height: 1em; }
+.foot { margin-top: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.foot .url { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.error { color: var(--error); font-size: 12px; white-space: pre-line; }
+
+/* ---- 設定窓 ---- */
+body.settings { padding: 8px 18px 24px; }
+.settings h2 { font-size: 15px; margin: 20px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.settings .note { color: var(--muted); font-size: 12px; margin: 4px 0 8px; }
+.settings .saved { color: var(--ok); }
+.settings label.row { display: grid; grid-template-columns: 170px 1fr; align-items: center; gap: 4px 10px; margin: 8px 0; }
+.settings label.row small { grid-column: 2; color: var(--muted); font-size: 11px; }
+.settings label.check { display: block; margin: 8px 0; }
+.settings input[type=text], .settings input[type=number], .settings select {
+  font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; width: 100%; }
+.settings input.bad { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger); }
+.settings .colors { display: flex; gap: 16px; flex-wrap: wrap; margin: 8px 0; }
+.settings .colors label { display: flex; align-items: center; gap: 6px; }
+.settings .colors input[type=number] { width: 80px; }
+.settings input[type=color] { width: 44px; height: 28px; padding: 0; border: 1px solid var(--line); background: none; }
+.settings .hk { display: grid; grid-template-columns: 120px 1fr auto; gap: 8px; align-items: center; margin: 6px 0; }
+.settings .hkin { cursor: pointer; }
+.settings .hkin.recording { border-color: var(--accent); background: var(--recording-bg); }
+.settings h3 { font-size: 13px; margin: 18px 0 6px; }
+.settings .slot { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; display: grid; gap: 6px; }
+.settings .slot.off { opacity: .55; }
+.settings .slot-top, .settings .sound-pick, .settings .count-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.settings .slot-top input[type=text] { width: 110px; }
+.settings .slot-top .when { flex: 1; color: var(--muted); font-size: 12px; }
+.settings .sound-pick select { flex: 1; min-width: 140px; width: auto; }
+.settings .vol { display: flex; align-items: center; gap: 6px; }
+.settings .vol input[type=range] { width: 110px; }
+.settings .vol output { width: 2.5em; text-align: right; color: var(--muted); font-size: 12px; }
+.settings .count-head label { display: flex; align-items: center; gap: 6px; }
+.settings .count-head select { width: auto; }
+.settings .count-row { display: grid; grid-template-columns: 2.5em 1fr; align-items: center; gap: 8px; margin: 4px 0; }
+.settings .count-row .num { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.settings .sound-file { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.settings .sound-file .name { flex: 1; min-width: 140px; overflow-wrap: anywhere; }
+.settings .sound-file .uses { color: var(--muted); font-size: 12px; }
+.settings .sound-file.confirm .name { font-weight: 700; }
+.settings button.danger-button { color: var(--danger); border-color: var(--danger); }
+.settings .danger { color: var(--error); }
+.preview { height: 170px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+  background-color: #777; background-image:
+    linear-gradient(45deg, #999 25%, transparent 25%), linear-gradient(-45deg, #999 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #999 75%), linear-gradient(-45deg, transparent 75%, #999 75%);
+  background-size: 20px 20px; background-position: 0 0, 0 10px, 10px -10px, -10px 0; }
+/* 窓は暗い配色なので、見本の iframe は配色を合わせないと白く塗られて透明が見えなくなる */
+.preview iframe { width: 100%; height: 100%; border: 0; background: transparent; color-scheme: normal; }
+.settings .about pre { max-height: 320px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 8px; font: 11px/1.4 Consolas, "BIZ UDGothic", monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.settings .about p { margin: 6px 0; }
+.notice { color: var(--error); font-size: 12px; white-space: pre-line; }
