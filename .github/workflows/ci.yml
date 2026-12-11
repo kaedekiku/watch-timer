@@ -22,9 +22,10 @@ jobs:
           tool: cargo-deny
 
       # GPL 系のライブラリが入っていないか (deny.toml の許可リスト)
+      # deny.toml は 1 つ上の階層にあり、cargo-deny が自分で見つける (--config は版によって書く場所が違う)
       - name: Check dependency licenses
         working-directory: src-tauri
-        run: cargo deny check --config ../deny.toml licenses
+        run: cargo deny check licenses
 
       - name: Check third-party license list is up to date
         run: python scripts/generate_third_party_licenses.py --check

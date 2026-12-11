@@ -222,7 +222,7 @@ npx tauri build --no-bundle
 |---|---|
 | Rust の試験 | `cd src-tauri` → `cargo test` |
 | Rust の lint(警告 0 件に保つ) | `cd src-tauri` → `cargo clippy --all-targets -- -D warnings` |
-| 依存のライセンス(GPL 系は使わない) | `cd src-tauri` → `cargo deny check --config ../deny.toml licenses` |
+| 依存のライセンス(GPL 系は使わない) | `cd src-tauri` → `cargo deny check licenses` |
 | ライセンスの一覧を作り直す | `python scripts/generate_third_party_licenses.py`(`--check` で最新か確かめる) |
 
 - **確認用のビルド**: `npx tauri build --no-bundle --config src-tauri/tauri.test.conf.json` で作ります。識別子が `local.watchtimer.test` になり、窓の題名に「(テスト用)」が付きます。ふだん使っているタイマーを閉じずに、横で動かせます。設定のファイルが無いときや読めないときは、ポート 47653・ホットキーなしで始まります(ふだん使うタイマーの OBS 表示やホットキーを取らないように)。この exe は配布しないでください。
