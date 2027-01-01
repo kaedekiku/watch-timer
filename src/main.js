@@ -21,6 +21,75 @@
       + (s.episodeEnabled ? '(動かした後のリセットで話数 +1)' : '');
     $('episodeRow').hidden = !s.episodeEnabled;
     renderButtons();
+    prepareSounds();
+    renderSoundNotice();
+  }
+
+  // ---- 音 (鳴らす場所が「このアプリ」のとき) ----
+  // ここでは音源を読み解いて Rust に渡すだけ。時刻を見張るのも鳴らすのも Rust の側
+  // (ここで鳴らすと WebView2 のプロセスから音が出て、OBS で WatchTimer.exe を選んでも取れない)
+  const debug = window.__wtSound = { fired: [], errors: [] };   // 動作の確認用の記録
+  let soundError = '';
+  let obsLink = null;            // OBS の表示用ページとつながっているか。起動した直後は null
+
+  // 48kHz・2ch・16bit にして渡す
+  async function loadSound(file) {
+    const data = await invoke('read_sound', { file });
+    const src = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(data);
+    const ctx = new OfflineAudioContext(2, Math.max(1, src.length), 48000);
+    const node = ctx.createBufferSource();
+    node.buffer = src;
+    node.connect(ctx.destination);
+    node.start();
+    const out = await ctx.startRendering();
+    const left = out.getChannelData(0), right = out.getChannelData(1);
+    const pcm = new DataView(new ArrayBuffer(out.length * 4));
+    const to16 = (v) => Math.round(Math.max(-1, Math.min(1, v)) * 32767);
+    for (let i = 0; i < out.length; i++) {
+      pcm.setInt16(i * 4, to16(left[i]), true);
+      pcm.setInt16(i * 4 + 2, to16(right[i]), true);
+    }
+    await invoke('put_sound', new Uint8Array(pcm.buffer), { headers: { 'x-file-name': encodeURIComponent(file) } });
+  }
+  function soundFailed(file, e) {
+    const text = '音源「' + file + '」を鳴らせません: ' + (e && e.message ? e.message : e);
+    debug.errors.push(text);
+    invoke('log_js', { message: text }).catch((err) => console.warn(err));
+    if (settings.soundOutput !== 'app') return;   // 読み込んでいる間に、鳴らす場所が OBS に戻った
+    soundError = text;
+    renderSoundNotice();
+  }
+  // 鳴らすときに遅れないよう、使う音源を前もって渡しておく
+  let preparing = Promise.resolve();
+  function prepareSounds() {
+    soundError = '';   // 今の設定で読めない音源があれば、下で読み直したときにまた出る
+    preparing = preparing.then(async () => {
+      const files = settings.soundOutput === 'app' ? soundFilesInUse(settings) : [];
+      const have = await invoke('keep_sounds', { files });
+      for (const f of files) {
+        if (have.includes(f)) continue;
+        try { await loadSound(f); } catch (e) { soundFailed(f, e); }
+      }
+    }).catch((e) => console.warn(e));
+  }
+  // まだ渡していない音源を鳴らすとき (設定の窓の試し鳴らしなど)
+  async function loadAndPlay({ key, file, volume }) {
+    try {
+      await loadSound(file);
+      await invoke('play_loaded', { key, file, volume });
+    } catch (e) { soundFailed(file, e); }
+  }
+  function soundResult({ key, file, volume, error }) {
+    if (error) return soundFailed(file, error);
+    debug.fired.push({ key, file, volume, at: Math.round(currentMs()) });
+    if (debug.fired.length > 200) debug.fired.shift();
+    if (soundError) { soundError = ''; renderSoundNotice(); }
+  }
+  // OBS から鳴らす設定で音源も選んであるのに、表示用ページがつながっていないときだけ知らせる
+  function renderSoundNotice() {
+    const noObs = settings && settings.soundOutput !== 'app' && obsLink === false && soundFilesInUse(settings).length > 0;
+    $('soundNotice').textContent = soundError || (noObs
+      ? 'OBS とつながっていないので、音が鳴りません。ブラウザソースなら、そのプロパティで「現在のページのキャッシュを更新」を押してください。ウィンドウキャプチャなら、設定の「鳴らす場所」を「このアプリ」にしてください。' : '');
   }
 
   function renderButtons() {
@@ -93,11 +162,15 @@
 
   listen('timer', (e) => setSnap(e.payload));
   listen('settings', (e) => applySettings(e.payload));
+  listen('play-sound', (e) => loadAndPlay(e.payload));
+  listen('sound-result', (e) => soundResult(e.payload));
+  listen('obs-link', (e) => { obsLink = e.payload; renderSoundNotice(); });
   listen('hotkey-hold', (e) => resetBtn.classList.toggle('holding', !!e.payload));
 
   invoke('get_all').then((all) => {
     port = all.port;
     $('url').textContent = 'OBS 用: http://127.0.0.1:' + port + '/';
+    if (obsLink === null) obsLink = all.obsLink;
     applySettings(all.settings);
     setSnap(all.snapshot);
     const errs = [];

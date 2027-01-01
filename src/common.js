@@ -23,6 +23,15 @@ function applyTheme() {
 function setTheme(theme) { currentTheme = theme || 'system'; applyTheme(); }
 darkQuery.addEventListener('change', applyTheme);
 
+// 鳴らす設定になっている音源の名前 (スロットとカウント)。「音を鳴らす」がオフなら空
+function soundFilesInUse(s) {
+  if (!s.soundsEnabled) return [];
+  const c = s.countSound;
+  const files = s.soundSlots.filter((x) => x.enabled).map((x) => x.file)
+    .concat(c.enabled ? c.files.slice(0, c.from + 1) : []);
+  return [...new Set(files.filter(Boolean))];
+}
+
 function pad2(n) { return String(n).padStart(2, '0'); }
 // 日付の行: PC の今日の日付。年・月・日は「/」でつなぎ、曜日は「(金)」の形で後ろに付ける
 // (OBS の表示用ページ overlay.html にも同じ書き方のものがある)

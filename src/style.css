@@ -67,6 +67,7 @@ body.main { display: flex; flex-direction: column; height: 100vh; padding: 12px 
 body.settings { padding: 8px 18px 24px; }
 .settings h2 { font-size: 15px; margin: 20px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 .settings .note { color: var(--muted); font-size: 12px; margin: 4px 0 8px; }
+.settings .note.linked { color: var(--ok); }
 .settings .saved { color: var(--ok); }
 .settings label.row { display: grid; grid-template-columns: 170px 1fr; align-items: center; gap: 4px 10px; margin: 8px 0; }
 .settings label.row small { grid-column: 2; color: var(--muted); font-size: 11px; }

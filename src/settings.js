@@ -80,6 +80,8 @@
     $('port').value = s.port;
     updateBandVisibility();
     $('soundsEnabled').checked = s.soundsEnabled;
+    $('soundOutput').value = s.soundOutput;
+    showOutputNote();
     $('countEnabled').checked = s.countSound.enabled;
     $('countFrom').value = s.countSound.from;
     $('countVolume').value = s.countSound.volume;
@@ -89,6 +91,25 @@
   }
 
   // ---------------------------------------------------------------- 音
+  const OBS_RELOAD = 'OBS のブラウザソースのプロパティで「現在のページのキャッシュを更新」を押してください(OBS をこのアプリより先に開くと、これが要ります)。';
+  const OUTPUT_NOTES = {
+    obs: 'OBS でこのアプリの URL をブラウザソースに入れているときに選びます。音量や配信に乗せるかは、OBS の音声ミキサーで決めます。',
+    app: 'OBS でタイマーの窓をウィンドウキャプチャしているときに選びます。音は「アプリケーション音声キャプチャ」で、設定の窓ではなくタイマーの窓を選んで取ります。',
+  };
+  function showOutputNote() { $('soundOutputNote').textContent = OUTPUT_NOTES[$('soundOutput').value]; }
+  $('soundOutput').addEventListener('change', () => {
+    settings.soundOutput = $('soundOutput').value;
+    showOutputNote();
+    msg('');
+    renderSlots();
+    renderCount();
+  });
+  function showObsLink(on) {
+    const el = $('obsLink');
+    el.textContent = on === null ? '' : on ? 'OBS とつながっています。' : 'OBS とつながっていません。ブラウザソースで映しているときは、' + OBS_RELOAD;
+    el.classList.toggle('linked', !!on);
+  }
+
   let soundList = [];   // data\sounds にある音源の名前
   let previewAudio = null;
   const msg = (text, bad) => { $('soundMsg').textContent = text; $('soundMsg').classList.toggle('danger', !!bad); };
@@ -147,14 +168,16 @@
       previewAudio.volume = getVolume() / 100;
       previewAudio.play().then(() => msg('')).catch((e) => msg('鳴らせませんでした: ' + e.message, true));
     });
-    const obs = button('▶ OBS で鳴らす', async () => {
+    const inApp = settings.soundOutput === 'app';
+    const real = button(inApp ? '▶ アプリで鳴らす' : '▶ OBS で鳴らす', async () => {
       if (!sel.value) return msg('音源を選んでください', true);
       try {
-        const ok = await invoke('test_sound_obs', { file: sel.value, volume: getVolume() });
-        msg(ok ? 'OBS に送りました。聞こえないときは README の「音が鳴らない」を見てください。' : 'OBS の表示用ページがつながっていません。OBS でブラウザソースが動いているか確かめてください。', !ok);
+        const ok = await invoke('test_sound', { output: settings.soundOutput, file: sel.value, volume: getVolume() });
+        if (inApp) msg('タイマーの窓から鳴らしました。');
+        else msg(ok ? 'OBS に送りました。聞こえないときは README の「音が鳴らない」を見てください。' : 'OBS とつながっていないので鳴りません。' + OBS_RELOAD, !ok);
       } catch (e) { msg(String(e), true); }
     });
-    box.append(sel, add, here, obs);
+    box.append(sel, add, here, real);
     return box;
   }
   function button(label, onClick) {
@@ -352,6 +375,7 @@
     if (!isNaN(keep) && keep >= 1 && keep <= 365) s.logKeepDays = keep;
     // スロットとカウントの中身は、欄を変えたときに settings に直接書いている
     s.soundsEnabled = $('soundsEnabled').checked;
+    s.soundOutput = $('soundOutput').value;
     s.countSound.enabled = $('countEnabled').checked;
     return s;
   }
@@ -395,6 +419,7 @@
   const isOwnSave = (el) => !el.classList.contains('hkin') && el.id !== 'episodeNow';
 
   const form = $('form');
+  form.addEventListener('submit', (e) => e.preventDefault());   // 欄で Enter を押しても読み込み直さない
   form.addEventListener('input', (e) => {
     if (e.target.id === 'episodeNow') { clearTimeout(epTimer); epTimer = setTimeout(sendEpisode, 400); }
     if (isOwnSave(e.target)) scheduleSave();
@@ -405,6 +430,8 @@
     if (e.target.id === 'episodeNow') { clearTimeout(epTimer); sendEpisode(); }
     if (isOwnSave(e.target)) scheduleSave();
   });
+  let linkSeen = false;
+  listen('obs-link', (e) => { linkSeen = true; showObsLink(e.payload); });
   listen('timer', (e) => {
     if (document.activeElement !== $('episodeNow')) $('episodeNow').value = e.payload.episode;
   });
@@ -450,6 +477,7 @@
   invoke('get_all').then(async (all) => {
     runningPort = all.port;
     $('version').textContent = '版 ' + all.version;
+    if (!linkSeen) showObsLink(all.obsLink);
     soundList = await invoke('list_sounds');
     await loadFonts();
     fill(all.settings);

@@ -1,7 +1,7 @@
 {
   "name": "watch-timer",
   "private": true,
-  "version": "1.5.1",
+  "version": "1.6.0",
   "license": "MIT",
   "scripts": {
     "tauri": "tauri"

@@ -6,10 +6,11 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="settings">
-<form id="form" autocomplete="off" onsubmit="return false">
+<form id="form" autocomplete="off">
   <h2>OBS での見え方</h2>
   <div class="preview" id="previewBox"><iframe id="preview" title="OBS に映る見え方"></iframe></div>
   <p class="note" id="urlNote"></p>
+  <p class="note" id="obsLink"></p>
 
   <h2>タイマー</h2>
   <label class="row"><span>開始前のカウントダウン</span>
@@ -32,9 +33,15 @@
     <input id="episodeNow" type="number" min="0" max="9999">
     <small>ここで直すと、OBS の表示もすぐ変わります。</small></label>
 
-  <h2>音(OBS で鳴らします)</h2>
+  <h2>音</h2>
   <label class="check"><input id="soundsEnabled" type="checkbox"> 音を鳴らす</label>
-  <p class="note">決めた時刻になると、OBS のブラウザソースから音を鳴らします。時刻は、開始前なら「-1:00」(1 分前)、開始後なら「0:30:00」(30 分たったとき)の形で入れます。音源は data\sounds にコピーして使います。</p>
+  <label class="row"><span>鳴らす場所</span>
+    <select id="soundOutput">
+      <option value="obs">OBS のブラウザソース</option>
+      <option value="app">このアプリ(タイマーの窓)</option>
+    </select>
+    <small id="soundOutputNote"></small></label>
+  <p class="note">決めた時刻になると音を鳴らします。時刻は、開始前なら「-1:00」(1 分前)、開始後なら「0:30:00」(30 分たったとき)の形で入れます。音源は data\sounds にコピーして使います。</p>
   <div id="slots"></div>
   <button type="button" class="small" id="addSlot">+ スロットを足す</button>
 

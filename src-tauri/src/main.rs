@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -268,6 +269,7 @@ struct Settings {
     theme: String,      // 画面の色 "system" | "light" | "dark"
     log_keep_days: u32, // 日ごとのログを残す日数
     sounds_enabled: bool, // 音をまとめて止めるスイッチ
+    sound_output: String, // 音を鳴らす場所 "obs" (ブラウザソース) | "app" (タイマーの窓)
     // ここから下の 2 つは一覧なので settings.ini ではなく sounds.json に保存する
     sound_slots: Vec<SoundSlot>,
     count_sound: CountSound,
@@ -325,6 +327,7 @@ impl Default for Settings {
             theme: "system".into(),
             log_keep_days: 7,
             sounds_enabled: true,
+            sound_output: "obs".into(),
             sound_slots: Vec::new(),
             count_sound: CountSound::default(),
         }
@@ -358,6 +361,9 @@ impl Settings {
         if !matches!(self.theme.as_str(), "system" | "light" | "dark") {
             self.theme = "system".into();
         }
+        if self.sound_output != "app" {
+            self.sound_output = "obs".into();
+        }
         self.log_keep_days = self.log_keep_days.clamp(1, 365);
         if self.port < 1024 {
             self.port = 47652;
@@ -385,26 +391,73 @@ impl Settings {
     }
 }
 
-/// OBS の表示用ページに渡す「いつ・何を・どの音量で鳴らすか」の一覧
-fn sound_cues(s: &Settings) -> Vec<serde_json::Value> {
+/// いつ・何を・どの音量で鳴らすか。OBS の表示用ページには、この項目名のまま渡す
+#[derive(Serialize, Clone, PartialEq, Debug)]
+struct Cue {
+    key: String,
+    at_ms: i64,
+    file: String,
+    volume: u32,
+}
+
+fn sound_cues(s: &Settings) -> Vec<Cue> {
     let mut cues = Vec::new();
     if !s.sounds_enabled {
         return cues;
     }
     for (i, slot) in s.sound_slots.iter().enumerate() {
         if slot.enabled && !slot.file.is_empty() {
-            cues.push(json!({ "key": format!("s{i}:{}", slot.at_sec), "at_ms": slot.at_sec * 1000, "file": slot.file, "volume": slot.volume }));
+            cues.push(Cue { key: format!("s{i}:{}", slot.at_sec), at_ms: slot.at_sec * 1000, file: slot.file.clone(), volume: slot.volume });
         }
     }
     let c = &s.count_sound;
     if c.enabled {
         for n in 0..=c.from {
             if let Some(f) = c.files.get(n as usize).filter(|f| !f.is_empty()) {
-                cues.push(json!({ "key": format!("c{n}"), "at_ms": -(n as i64) * 1000, "file": f, "volume": c.volume }));
+                cues.push(Cue { key: format!("c{n}"), at_ms: -(n as i64) * 1000, file: f.clone(), volume: c.volume });
             }
         }
     }
     cues
+}
+
+/// OBS の表示用ページに渡す合図。アプリから鳴らすときは空にする (二重に鳴らさないため)
+fn obs_cues(s: &Settings) -> Vec<Cue> {
+    if s.sound_output == "app" {
+        Vec::new()
+    } else {
+        sound_cues(s)
+    }
+}
+
+/// アプリから鳴らすときに、通り過ぎた合図を見つける。
+/// 画面の側で時刻を見張ると、窓を最小化したときに間引かれて遅れるので、Rust の側で見張る
+#[derive(Default)]
+struct CueWatch {
+    last: Option<i64>, // 前に見たときの経過時間。これより後の合図をまだ鳴らしていない
+}
+
+const CUE_LATE_MS: i64 = 1000; // これより遅れた合図は鳴らさない (止まっていた後にまとめて鳴らないように)
+
+impl CueWatch {
+    /// start_ms は、動かし始めた (または止めた) 時点の経過時間
+    fn step<'a>(&mut self, ms: i64, start_ms: i64, running: bool, at_reset: bool, cues: &'a [Cue]) -> Vec<&'a Cue> {
+        if at_reset && !running {
+            // リセットしたところ。動かした瞬間の時刻の合図も鳴るように、1 ミリ秒前にしておく
+            self.last = Some(ms - 1);
+            return Vec::new();
+        }
+        let from = match self.last {
+            None => ms, // 見張り始めた直後は、過ぎた合図を鳴らさない
+            Some(l) if ms < l => {
+                // 見ていない間にリセットして動かし直した
+                if running { start_ms - 1 } else { ms }
+            }
+            Some(l) => l,
+        };
+        self.last = Some(ms);
+        cues.iter().filter(|c| c.at_ms > from && c.at_ms <= ms && ms - c.at_ms <= CUE_LATE_MS).collect()
+    }
 }
 
 fn is_hex_color(s: &str) -> bool {
@@ -482,6 +535,11 @@ struct Shared {
     holding: Mutex<bool>,
     test_sound: Mutex<(u64, String, u32)>, // 「OBS で鳴らす」の番号・音源・音量
     last_obs_poll: Mutex<Option<Instant>>, // OBS の表示用ページ (見本を除く) が最後に来た時刻
+    obs_agent: Mutex<String>,              // そのページを開いているもの ("OBS 32.1.2" など)
+    obs_link: Mutex<Option<bool>>,         // 表示用ページとつながっているか (起動した直後は None)
+    save_gate: Mutex<()>,                  // 保存を 1 つずつにする
+    pcm: Mutex<HashMap<String, Arc<Vec<i16>>>>, // このアプリから鳴らす音 (音源の名前 → 48kHz・2ch・16bit)
+    hidden: bool,                          // 自動の確認用に窓を出さない (確認用のビルドだけ)
     notices: Mutex<Vec<String>>,           // 起動のときに知らせること (読めなかったファイルなど)
     write_ok: WriteOk,                     // 書いてよいファイル (読めなかったファイルを脇に置けなかったら書かない)
 }
@@ -502,6 +560,8 @@ impl Shared {
         if !self.write_ok.state {
             return;
         }
+        // 中身を取るのも鍵の中で行う (5 秒ごとの保存が、後から来たリセットを古い時間で上書きしないように)
+        let _gate = lk(&self.save_gate);
         let t = lk(&self.timer);
         let s = SavedState { elapsed_ms: t.elapsed(), at_reset: t.at_reset, episode: t.episode };
         drop(t);
@@ -511,6 +571,7 @@ impl Shared {
     }
 
     fn save_settings(&self) -> Result<(), String> {
+        let _gate = lk(&self.save_gate);
         let s = lk(&self.settings).clone();
         save_settings_files(&self.data_dir, &s, &self.write_ok).inspect_err(|e| warn(e))
     }
@@ -534,15 +595,69 @@ struct SoundsFile {
     count_sound: CountSound,
 }
 
-/// 一時ファイルに書いてから置き換える (途中で止まっても壊れたファイルを残さない)
+/// 一時ファイルに書き、ディスクに届いたのを待ってから置き換える (途中で止まっても壊れたファイルを残さない)
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
-    let tmp = path.with_file_name(format!("{name}.tmp"));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("{name} を書けませんでした: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
+    let tmp = path.with_file_name(format!("{name}.{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{name} を書けませんでした: {e}"));
+    }
+    replace_file(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{name} を置き換えられませんでした: {e}")
     })
+}
+
+/// 置き換える。ウイルス対策ソフトなどが一瞬つかんでいることがあるので、間をあけて 4 回まで試す
+fn replace_file(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    for wait in [20, 60, 120] {
+        if std::fs::rename(tmp, path).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(wait));
+    }
+    std::fs::rename(tmp, path)
+}
+
+// ---------------------------------------------------------------- 一時ファイル (data\tmp)
+
+const TMP_KEEP: Duration = Duration::from_secs(3600);
+
+/// このアプリと WebView2 の一時ファイルを data\tmp に向ける (Windows の一時フォルダに残さないため)。
+/// ほかのスレッドが動き出す前に呼ぶ
+fn use_own_tmp(data_dir: &Path) {
+    let tmp = data_dir.join("tmp");
+    match std::fs::create_dir_all(&tmp) {
+        Ok(()) => {
+            std::env::set_var("TEMP", &tmp);
+            std::env::set_var("TMP", &tmp);
+        }
+        Err(e) => warn(&format!("data\\tmp を作れないので、Windows の一時フォルダを使う: {e}")),
+    }
+}
+
+/// data\tmp の古い残りを消す。消した数を返す
+fn purge_tmp(tmp: &Path, keep: Duration) -> usize {
+    let Ok(rd) = std::fs::read_dir(tmp) else { return 0 };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > keep);
+        if !old {
+            continue;
+        }
+        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let done = if is_dir { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+        if done.is_ok() {
+            n += 1;
+        }
+    }
+    n
 }
 
 fn write_json<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
@@ -884,13 +999,14 @@ fn do_action(app: &AppHandle, action: &str) {
         }
     }
     shared.rev.fetch_add(1, Ordering::SeqCst);
-    shared.save_state();
     let snap = shared.snapshot();
+    // ディスクに書き終わるのを待たせないよう、先に画面に知らせる
+    let _ = app.emit("timer", &snap);
+    shared.save_state();
     log(&format!(
         "操作 {action} → 経過={}ms 動作中={} 話数={}",
         snap.elapsed_ms, snap.running, snap.episode
     ));
-    let _ = app.emit("timer", snap);
 }
 
 // ---------------------------------------------------------------- ホットキー
@@ -991,6 +1107,31 @@ fn start_server(shared: Arc<Shared>, port: u16) {
     }
 }
 
+/// 要求の頭から、その名前の行の中身を取り出す
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim())
+}
+
+/// 宛先の名前がこの PC を指すときだけ受け付ける
+/// (よそのサイトが、自分の名前を 127.0.0.1 に向けて中身を読むのを防ぐ)
+fn host_allowed(head: &str) -> bool {
+    let Some(h) = header(head, "host") else { return false };
+    let name = match h.rsplit_once(':') {
+        Some((n, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => n,
+        Some(_) => return false,
+        None => h,
+    };
+    name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
+}
+
+/// 表示用ページを開いているもの。OBS なら版まで (ログ用なので、数字と点だけを通す)
+fn client_name(head: &str) -> String {
+    match header(head, "user-agent").and_then(|u| u.split_once("OBS/")) {
+        Some((_, rest)) => format!("OBS {}", rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').take(20).collect::<String>()),
+        None => "OBS ではないブラウザ".into(),
+    }
+}
+
 fn handle_conn(mut stream: TcpStream, shared: Arc<Shared>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let mut buf = Vec::new();
@@ -1014,7 +1155,9 @@ fn handle_conn(mut stream: TcpStream, shared: Arc<Shared>) {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let not_found = || ("404 Not Found", "text/plain; charset=utf-8", b"not found".to_vec());
 
-    let (status, ctype, body): (&str, &str, Vec<u8>) = if method != "GET" {
+    let (status, ctype, body): (&str, &str, Vec<u8>) = if !host_allowed(&head) {
+        ("403 Forbidden", "text/plain; charset=utf-8", b"forbidden".to_vec())
+    } else if method != "GET" {
         ("405 Method Not Allowed", "text/plain; charset=utf-8", b"GET only".to_vec())
     } else if let Some(enc) = path.strip_prefix("/sound/") {
         // data\sounds に実際にある名前と完全に一致したものだけ返す (要求の文字をそのままパスにつながない)
@@ -1037,6 +1180,7 @@ fn handle_conn(mut stream: TcpStream, shared: Arc<Shared>) {
                 // 設定の窓の見本 (?preview=1) は、OBS がつながっているかの判定に数えない
                 if !query.split('&').any(|q| q == "preview=1") {
                     *lk(&shared.last_obs_poll) = Some(Instant::now());
+                    *lk(&shared.obs_agent) = client_name(&head);
                 }
                 let snap = shared.snapshot();
                 let s = lk(&shared.settings).clone();
@@ -1051,7 +1195,7 @@ fn handle_conn(mut stream: TcpStream, shared: Arc<Shared>) {
                     "episode": snap.episode,
                     "episode_enabled": s.episode_enabled,
                     "display": snake_keys(serde_json::to_value(&s.display).unwrap_or_default()),
-                    "sounds": sound_cues(&s),
+                    "sounds": obs_cues(&s),
                     "test": { "seq": test.0, "file": test.1, "volume": test.2 },
                 })
                 .to_string();
@@ -1095,6 +1239,7 @@ fn get_all(window: tauri::Window, shared: State<'_, Arc<Shared>>) -> Result<serd
         "serverError": lk(&shared.server_error).clone(),
         "hotkeyErrors": lk(&shared.hotkey_errors).clone(),
         "notices": lk(&shared.notices).clone(),
+        "obsLink": *lk(&shared.obs_link),
         "version": VERSION,
     }))
 }
@@ -1219,12 +1364,7 @@ fn store_sound(data_dir: &std::path::Path, original: &str, bytes: &[u8]) -> Resu
             }
             Ok(_) => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let tmp = dir.join(format!("{cand}.tmp"));
-                std::fs::write(&tmp, bytes).map_err(|e| format!("音源を書けませんでした: {e}"))?;
-                if let Err(e) = std::fs::rename(&tmp, &path) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(format!("音源を置けませんでした: {e}"));
-                }
+                write_atomic(&path, bytes)?;
                 log(&format!("音源の追加 {original} → {cand} ({} バイト)", bytes.len()));
                 return Ok(cand);
             }
@@ -1255,6 +1395,7 @@ fn delete_sound(window: tauri::Window, app: AppHandle, file: String) -> Result<s
         let _ = app.emit("settings", &settings);
     }
     remove_sound_file(&shared.data_dir, &file)?;
+    lk(&shared.pcm).remove(&file); // 同じ名前で別の音源を入れたときに、前の音が鳴らないように
     log(&format!("音源の削除 {file} (使っていた {cleared} か所を音源なしにした)"));
     Ok(json!({
         "settings": settings,
@@ -1356,21 +1497,238 @@ fn clean_font_list(mut v: Vec<FontName>) -> Vec<FontName> {
     v
 }
 
-/// 「OBS で鳴らす」: OBS の表示用ページに、次の問い合わせで鳴らしてもらう。
-/// OBS の表示用ページが 2 秒以内に来ていれば true
+/// 試し鳴らし。output が "app" ならタイマーの窓から鳴らす。
+/// "obs" なら OBS の表示用ページに、次の問い合わせで鳴らしてもらう。
+/// 鳴らす相手がいれば true (OBS は、表示用ページが 2 秒以内に来ていれば)
 #[tauri::command]
-fn test_sound_obs(window: tauri::Window, shared: State<'_, Arc<Shared>>, file: String, volume: u32) -> Result<bool, String> {
+fn test_sound(window: tauri::Window, shared: State<'_, Arc<Shared>>, output: String, file: String, volume: u32) -> Result<bool, String> {
     allow(window.label(), SETTINGS)?;
     if !list_sound_files(&shared.data_dir).contains(&file) {
         return Err("音源が data\\sounds に見つかりません".into());
     }
-    log(&format!("OBS で試しに鳴らす {file} 音量={volume}"));
+    let volume = volume.min(100);
+    if output == "app" {
+        log(&format!("このアプリで試しに鳴らす {file} 音量={volume}"));
+        play_in_app(window.app_handle(), "test", &file, volume);
+        return Ok(true);
+    }
     {
         let mut t = lk(&shared.test_sound);
-        *t = (t.0 + 1, file, volume.min(100));
+        *t = (t.0 + 1, file.clone(), volume);
     }
     let connected = lk(&shared.last_obs_poll).map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false);
+    log(&format!("OBS で試しに鳴らす {file} 音量={volume} つながっている={connected}"));
     Ok(connected)
+}
+
+// ---- このアプリから鳴らす音
+// 音源を読み解くのは画面 (WebView) に任せ、48kHz・2ch・16bit にしたものを受け取って、このプロセスから鳴らす。
+// 画面の中で鳴らすと音は msedgewebview2.exe の側から出るので、
+// OBS の「アプリケーション音声キャプチャ」で WatchTimer.exe を選んでも取れない (2027-01-02 に測って確かめた)
+
+const PCM_RATE: u32 = 48000;
+const MAX_PCM_SAMPLES: usize = PCM_RATE as usize * 2 * 600; // 10 分
+const MAX_PLAYING: usize = 16; // 同時に鳴らす数
+
+/// 鳴らす。まだ受け取っていない音源なら、画面に読み解いてもらってから鳴らす (play_loaded で戻ってくる)
+fn play_in_app(app: &AppHandle, key: &str, file: &str, volume: u32) {
+    let pcm = lk(&app.state::<Arc<Shared>>().pcm).get(file).cloned();
+    let Some(pcm) = pcm else {
+        let _ = app.emit_to("main", "play-sound", json!({ "key": key, "file": file, "volume": volume }));
+        return;
+    };
+    let (app, key, file) = (app.clone(), key.to_string(), file.to_string());
+    std::thread::spawn(move || {
+        static PLAYING: AtomicU64 = AtomicU64::new(0);
+        let started = |error: Option<&str>| {
+            let _ = app.emit_to("main", "sound-result", json!({ "key": key, "file": file, "volume": volume, "error": error }));
+        };
+        let r = if PLAYING.fetch_add(1, Ordering::SeqCst) >= MAX_PLAYING as u64 {
+            Err("一度に鳴らす音が多すぎます".to_string())
+        } else {
+            play_pcm(&scale_pcm(&pcm, volume), || started(None))
+        };
+        PLAYING.fetch_sub(1, Ordering::SeqCst);
+        if let Err(e) = r {
+            warn(&format!("音源 {file} を鳴らせない: {e}"));
+            started(Some(&e));
+        }
+    });
+}
+
+fn scale_pcm(pcm: &[i16], volume: u32) -> Vec<i16> {
+    let v = volume.min(100) as i32;
+    pcm.iter().map(|x| (*x as i32 * v / 100) as i16).collect()
+}
+
+/// いつもの再生先で鳴らし、鳴り終わるまで待つ。鳴り始めたら started を呼ぶ
+#[cfg(windows)]
+fn play_pcm(pcm: &[i16], started: impl FnOnce()) -> Result<(), String> {
+    use windows::core::PSTR;
+    use windows::Win32::Media::Audio::{
+        waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader, waveOutWrite, CALLBACK_NULL, HWAVEOUT, WAVEFORMATEX, WAVEHDR,
+        WAVE_MAPPER, WHDR_DONE,
+    };
+    let fmt = WAVEFORMATEX {
+        wFormatTag: 1, // PCM
+        nChannels: 2,
+        nSamplesPerSec: PCM_RATE,
+        nAvgBytesPerSec: PCM_RATE * 4,
+        nBlockAlign: 4,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    let check = |what: &str, code: u32| if code == 0 { Ok(()) } else { Err(format!("PC の再生先を使えません ({what} {code})")) };
+    let size = std::mem::size_of::<WAVEHDR>() as u32;
+    let mut out = HWAVEOUT::default();
+    // SAFETY: 渡す先はこの関数の中だけで使い、pcm と hdr は waveOutReset・waveOutUnprepareHeader が終わるまで残る。
+    // lpData は鳴らすだけなので書き換えられない
+    unsafe {
+        check("open", waveOutOpen(Some(&mut out), WAVE_MAPPER, &fmt, None, None, CALLBACK_NULL))?;
+        let mut hdr = WAVEHDR { lpData: PSTR(pcm.as_ptr() as *mut u8), dwBufferLength: std::mem::size_of_val(pcm) as u32, ..Default::default() };
+        let hdr_ptr = &raw mut hdr;
+        let mut r = check("prepare", waveOutPrepareHeader(out, hdr_ptr, size));
+        if r.is_ok() {
+            r = check("write", waveOutWrite(out, hdr_ptr, size));
+            if r.is_ok() {
+                started();
+                // 再生先が抜かれて終わりの印が来ないこともあるので、長さ + 2 秒で切り上げる
+                let limit = Instant::now() + Duration::from_millis(pcm.len() as u64 / 2 * 1000 / PCM_RATE as u64 + 2000);
+                while std::ptr::read_volatile(&raw const (*hdr_ptr).dwFlags) & WHDR_DONE == 0 && Instant::now() < limit {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            waveOutReset(out);
+            waveOutUnprepareHeader(out, hdr_ptr, size);
+        }
+        waveOutClose(out);
+        r
+    }
+}
+
+#[cfg(not(windows))]
+fn play_pcm(_pcm: &[i16], _started: impl FnOnce()) -> Result<(), String> {
+    Err("Windows でだけ鳴らせます".into())
+}
+
+/// 画面が読み解いた音 (48kHz・2ch・16bit、リトルエンディアン) を受け取る
+#[tauri::command]
+fn put_sound(window: tauri::Window, shared: State<'_, Arc<Shared>>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    allow(window.label(), MAIN)?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("音の中身を受け取れませんでした".into());
+    };
+    let file = request
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .and_then(percent_decode)
+        .ok_or("音源の名前を受け取れませんでした")?;
+    if !list_sound_files(&shared.data_dir).contains(&file) {
+        return Err("音源が data\\sounds に見つかりません".into());
+    }
+    let pcm = pcm_from_bytes(bytes)?;
+    lk(&shared.pcm).insert(file, Arc::new(pcm));
+    Ok(())
+}
+
+fn pcm_from_bytes(bytes: &[u8]) -> Result<Vec<i16>, String> {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return Err("音の中身が正しくありません".into());
+    }
+    if bytes.len() / 2 > MAX_PCM_SAMPLES {
+        return Err("10 分より長い音源は、このアプリからは鳴らせません".into());
+    }
+    Ok(bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
+}
+
+/// 受け取った音のうち、もう使わないものを捨てる。残っている名前を返す
+#[tauri::command]
+fn keep_sounds(window: tauri::Window, shared: State<'_, Arc<Shared>>, files: Vec<String>) -> Result<Vec<String>, String> {
+    allow(window.label(), MAIN)?;
+    let mut pcm = lk(&shared.pcm);
+    pcm.retain(|name, _| files.contains(name));
+    Ok(pcm.keys().cloned().collect())
+}
+
+/// play-sound を受けて読み解いた後に、画面から呼ぶ
+#[tauri::command]
+fn play_loaded(window: tauri::Window, shared: State<'_, Arc<Shared>>, key: String, file: String, volume: u32) -> Result<(), String> {
+    allow(window.label(), MAIN)?;
+    if !lk(&shared.pcm).contains_key(&file) {
+        return Err("音の中身がありません".into());
+    }
+    play_in_app(window.app_handle(), &key, &file, volume);
+    Ok(())
+}
+
+/// タイマーの窓が読み解く音源の中身
+#[tauri::command]
+fn read_sound(window: tauri::Window, shared: State<'_, Arc<Shared>>, file: String) -> Result<tauri::ipc::Response, String> {
+    allow(window.label(), MAIN)?;
+    // data\sounds に実際にある名前と完全に一致したものだけ返す
+    if !list_sound_files(&shared.data_dir).contains(&file) {
+        return Err(format!("音源 {file} が data\\sounds に見つかりません"));
+    }
+    std::fs::read(shared.data_dir.join("sounds").join(&file))
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| format!("音源 {file} を読めません: {e}"))
+}
+
+/// アプリから鳴らす設定のとき、時刻を見張って合図を出す
+fn watch_cues(app: AppHandle, shared: Arc<Shared>) {
+    let mut watch = CueWatch::default();
+    let mut rev = 0;
+    let mut cues: Option<Vec<Cue>> = None; // アプリから鳴らさないときは None
+    loop {
+        let now = shared.rev.load(Ordering::SeqCst);
+        if now != rev {
+            rev = now;
+            let s = lk(&shared.settings);
+            cues = (s.sound_output == "app").then(|| sound_cues(&s));
+        }
+        let Some(list) = &cues else {
+            watch = CueWatch::default();
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        };
+        let (ms, start, running, at_reset) = {
+            let t = lk(&shared.timer);
+            (t.elapsed(), t.base_ms, t.running_since.is_some(), t.at_reset)
+        };
+        for c in watch.step(ms, start, running, at_reset, list) {
+            play_in_app(&app, &c.key, &c.file, c.volume);
+            log(&format!("音を鳴らす (このアプリ) {} {} 音量={} 遅れ={}ms", c.key, c.file, c.volume, ms - c.at_ms));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// OBS の表示用ページとつながっているかを見張り、変わったら画面とログに知らせる
+fn watch_obs_link(app: AppHandle, shared: Arc<Shared>) {
+    const LOST: Duration = Duration::from_secs(5);
+    const MAX_LOG: u32 = 40; // ソースが隠れて間引かれると行き来することがあるので、ログを埋めないように
+    let begin = Instant::now();
+    let mut logged = 0;
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let on = lk(&shared.last_obs_poll).is_some_and(|t| t.elapsed() < LOST);
+        let before = *lk(&shared.obs_link);
+        if before == Some(on) || (before.is_none() && !on && begin.elapsed() < LOST) {
+            continue;
+        }
+        *lk(&shared.obs_link) = Some(on);
+        let _ = app.emit("obs-link", on);
+        if logged < MAX_LOG {
+            logged += 1;
+            let what = match (on, before) {
+                (true, _) => format!("つながった ({})", lk(&shared.obs_agent)),
+                (false, None) => "まだつながっていない".into(),
+                (false, _) => "切れた".into(),
+            };
+            log(&format!("OBS の表示用ページ: {what}"));
+        }
+    }
 }
 
 /// ホットキーを録る間は、登録中のキーが横取りされないように一時的に外す
@@ -1403,6 +1761,7 @@ async fn open_settings(window: tauri::Window, app: AppHandle) -> Result<(), Stri
         .inner_size(560.0, 780.0)
         .min_inner_size(420.0, 400.0)
         .theme(window_theme(&lk(&shared.settings).theme))
+        .visible(!shared.hidden)
         .data_directory(shared.data_dir.join("webview"));
     if lk(&shared.settings).always_on_top {
         b = b.always_on_top(true);
@@ -1455,6 +1814,7 @@ fn main() {
         std::process::id(),
         std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
     ));
+    use_own_tmp(&dir);
     let context = tauri::generate_context!();
     let is_test = context.config().identifier.ends_with(".test");
     let Startup { mut settings, saved, notices, write_ok, need_write, defaulted } = load_all(&dir);
@@ -1502,6 +1862,12 @@ fn main() {
         holding: Mutex::new(false),
         test_sound: Mutex::new((0, String::new(), 0)),
         last_obs_poll: Mutex::new(None),
+        obs_agent: Mutex::new(String::new()),
+        obs_link: Mutex::new(None),
+        save_gate: Mutex::new(()),
+        pcm: Mutex::new(HashMap::new()),
+        // 自動の確認では窓を出さない (配信や画面のキャプチャに映り込まないように)
+        hidden: is_test && std::env::var_os("WATCHTIMER_TEST_HIDDEN").is_some(),
         notices: Mutex::new(notices),
         write_ok,
     });
@@ -1536,10 +1902,19 @@ fn main() {
             import_sound,
             delete_sound,
             list_fonts,
-            test_sound_obs
+            test_sound,
+            read_sound,
+            put_sound,
+            keep_sounds,
+            play_loaded
         ])
         .setup(move |app| {
             let shared = app.state::<Arc<Shared>>().inner().clone();
+            // 二重起動のときはここまで来ないので、動いている方の一時ファイルは消さない
+            let purged = purge_tmp(&shared.data_dir.join("tmp"), TMP_KEEP);
+            if purged > 0 {
+                log(&format!("data\\tmp の古い残りを {purged} 件消した"));
+            }
             start_server(shared.clone(), port);
             register_hotkeys(app.handle());
 
@@ -1549,6 +1924,7 @@ fn main() {
                 .min_inner_size(300.0, 250.0)
                 .always_on_top(on_top)
                 .theme(theme)
+                .visible(!shared.hidden)
                 .data_directory(shared.data_dir.join("webview"))
                 .build()?;
 
@@ -1570,6 +1946,10 @@ fn main() {
                     }
                 }
             });
+            let (h, sh) = (app.handle().clone(), shared.clone());
+            std::thread::spawn(move || watch_cues(h, sh));
+            let (h, sh) = (app.handle().clone(), shared.clone());
+            std::thread::spawn(move || watch_obs_link(h, sh));
             log("起動完了");
             Ok(())
         })
@@ -1691,7 +2071,7 @@ mod tests {
             ..Default::default()
         };
         s.sanitize();
-        let at: Vec<i64> = sound_cues(&s).iter().map(|c| c["at_ms"].as_i64().unwrap_or(1)).collect();
+        let at: Vec<i64> = sound_cues(&s).iter().map(|c| c.at_ms).collect();
         // スロットは使うもの・音源のあるものだけ。カウントは 3 秒前から 0 まで、音源のある秒だけ (9 は範囲外)
         assert_eq!(at, vec![-60000, 0, -2000, -3000]);
         s.sounds_enabled = false;
@@ -1887,6 +2267,138 @@ mod tests {
         let v = system_fonts().expect("読めるはず");
         assert!(v.iter().any(|f| f.name == "Arial" || f.name == "Segoe UI"), "{} 件", v.len());
         assert!(v.iter().all(|f| !f.name.starts_with('@')));
+    }
+
+    fn cue(at_ms: i64) -> Cue {
+        Cue { key: at_ms.to_string(), at_ms, file: "a.wav".into(), volume: 80 }
+    }
+
+    /// (経過, 動かし始め, 動作中, リセット直後) を順に見せて、鳴った合図の時刻を並べる
+    fn run_watch(w: &mut CueWatch, cues: &[Cue], steps: &[(i64, i64, bool, bool)]) -> Vec<i64> {
+        steps.iter().flat_map(|&(ms, st, run, rst)| w.step(ms, st, run, rst, cues).into_iter().map(|c| c.at_ms).collect::<Vec<_>>()).collect()
+    }
+
+    #[test]
+    fn app_cues_fire_once_when_passed() {
+        let cues = [cue(-60000), cue(-3000), cue(0)];
+        let mut w = CueWatch::default();
+        // 動かした瞬間の時刻 (-60 秒) の合図も鳴る。同じ合図は 2 度鳴らない
+        let r = run_watch(&mut w, &cues, &[(-60000, -60000, false, true), (-59990, -60000, true, false), (-59980, -60000, true, false), (-3001, -60000, true, false), (-3000, -60000, true, false), (-2990, -60000, true, false), (5, -60000, true, false)]);
+        assert_eq!(r, [-60000, -3000, 0]);
+        // リセットすると、また鳴る
+        let r = run_watch(&mut w, &cues, &[(-60000, -60000, false, true), (-59990, -60000, true, false)]);
+        assert_eq!(r, [-60000]);
+        // 見ていない間にリセットして動かし直しても鳴る
+        let r = run_watch(&mut w, &cues, &[(-2995, -60000, true, false), (-59995, -60000, true, false)]);
+        assert_eq!(r.last(), Some(&-60000));
+    }
+
+    #[test]
+    fn app_cues_do_not_repeat_after_pause() {
+        let cues = [cue(-3000)];
+        let mut w = CueWatch::default();
+        // 合図ちょうどで止めて、また動かしても 1 回だけ
+        let r = run_watch(&mut w, &cues, &[(-5000, -5000, false, true), (-3001, -5000, true, false), (-3000, -5000, true, false), (-3000, -3000, false, false), (-2990, -3000, true, false)]);
+        assert_eq!(r, [-3000]);
+        // 見る前に止めた合図も落とさない
+        let mut w = CueWatch::default();
+        let r = run_watch(&mut w, &cues, &[(-5000, -5000, false, true), (-3005, -5000, true, false), (-2995, -2995, false, false), (-2980, -2995, true, false)]);
+        assert_eq!(r, [-3000]);
+    }
+
+    #[test]
+    fn app_cues_skip_late_and_past() {
+        let cues = [cue(1000), cue(5000)];
+        // 途中から見張り始めたら、過ぎた合図は鳴らさない
+        let mut w = CueWatch::default();
+        assert!(run_watch(&mut w, &cues, &[(1500, 0, true, false), (1510, 0, true, false)]).is_empty());
+        // 1 秒より遅れた合図は鳴らさない。1 秒までなら鳴らす
+        assert!(run_watch(&mut w, &cues, &[(6001, 0, true, false)]).is_empty());
+        let mut w = CueWatch::default();
+        assert_eq!(run_watch(&mut w, &cues, &[(4000, 0, true, false), (6000, 0, true, false)]), [5000]);
+    }
+
+    #[test]
+    fn app_output_gives_nothing_to_obs() {
+        let mut s = Settings { sound_slots: vec![SoundSlot { file: "a.mp3".into(), ..Default::default() }], ..Default::default() };
+        // 1.5.1 までの settings.ini には項目が無い。そのときは今までどおり OBS から鳴らす
+        let old: String = settings_to_ini(&s).lines().filter(|l| !l.starts_with("soundOutput")).map(|l| format!("{l}\n")).collect();
+        assert!(!old.contains("soundOutput"));
+        assert_eq!(settings_from_ini(&old).expect("読めるはず").sound_output, "obs");
+        assert_eq!(obs_cues(&s).len(), 1);
+        s.sound_output = "app".into();
+        assert!(obs_cues(&s).is_empty());
+        assert_eq!(sound_cues(&s).len(), 1);
+        assert_eq!(settings_from_ini(&settings_to_ini(&s)).expect("読めるはず").sound_output, "app");
+        s.sound_output = "x".into();
+        s.sanitize();
+        assert_eq!(s.sound_output, "obs");
+        // OBS が読み込み済みの前の版のページが読む項目名
+        let v = serde_json::to_value(cue(0)).expect("値");
+        for k in ["key", "at_ms", "file", "volume"] {
+            assert!(v.get(k).is_some(), "{k} が無い");
+        }
+    }
+
+    #[test]
+    fn pcm_is_checked_and_scaled() {
+        assert_eq!(pcm_from_bytes(&[1, 0, 255, 255, 0, 128, 255, 127]), Ok(vec![1, -1, i16::MIN, i16::MAX]));
+        assert!(pcm_from_bytes(&[]).is_err() && pcm_from_bytes(&[0, 0]).is_err() && pcm_from_bytes(&[0; 5]).is_err());
+        assert!(pcm_from_bytes(&vec![0; (MAX_PCM_SAMPLES + 2) * 2]).is_err());
+        assert_eq!(scale_pcm(&[i16::MIN, i16::MAX, 100], 100), [i16::MIN, i16::MAX, 100]);
+        assert_eq!(scale_pcm(&[1000, -1000], 50), [500, -500]);
+        assert_eq!(scale_pcm(&[1000, -1000], 0), [0, 0]);
+    }
+
+    #[test]
+    fn only_local_hosts_are_allowed() {
+        let ok = |h: &str| host_allowed(&format!("GET /state HTTP/1.1\r\nAccept: */*\r\nhost: {h}\r\n\r\n"));
+        assert!(ok("127.0.0.1:47652") && ok("localhost:47652") && ok("LOCALHOST") && ok("127.0.0.1"));
+        assert!(!ok("evil.example") && !ok("evil.example:47652") && !ok("127.0.0.1.evil.example:47652") && !ok("127.0.0.1:evil") && !ok(""));
+        assert!(!host_allowed("GET / HTTP/1.1\r\n\r\n"));
+        assert_eq!(client_name("GET / HTTP/1.1\r\nUser-Agent: Mozilla/5.0 Chrome/127.0 Safari/537.36 OBS/32.1.2\r\n"), "OBS 32.1.2");
+        assert_eq!(client_name("GET / HTTP/1.1\r\nUser-Agent: Mozilla/5.0\r\n"), "OBS ではないブラウザ");
+    }
+
+    #[test]
+    fn write_atomic_retries_and_leaves_no_tmp() {
+        let dir = test_dir("write");
+        let path = dir.join("state.json");
+        write_atomic(&path, b"1").expect("書けるはず");
+        // ほかのソフトが一瞬つかんでいても、離せば置き換わる (Windows では、共有なしで開いている間は置き換えられない)
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let hold = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).expect("開けるはず");
+            let t = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                drop(hold);
+            });
+            write_atomic(&path, b"2").expect("待てば書けるはず");
+            t.join().expect("終わるはず");
+            assert_eq!(std::fs::read(&path).ok(), Some(b"2".to_vec()));
+            // ずっとつかまれていたら、あきらめて元のファイルを残す
+            let hold = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).expect("開けるはず");
+            assert!(write_atomic(&path, b"3").is_err());
+            drop(hold);
+            assert_eq!(std::fs::read(&path).ok(), Some(b"2".to_vec()));
+        }
+        assert_eq!(std::fs::read_dir(&dir).expect("読めるはず").count(), 1, "一時ファイルが残っている");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_tmp_removes_only_old_entries() {
+        let dir = test_dir("tmp");
+        std::fs::write(dir.join("new.tmp"), "x").expect("書けるはず");
+        std::fs::write(dir.join("old.tmp"), "x").expect("書けるはず");
+        let f = std::fs::OpenOptions::new().write(true).open(dir.join("old.tmp")).expect("開けるはず");
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)).expect("変えられるはず");
+        drop(f);
+        assert_eq!(purge_tmp(&dir, TMP_KEEP), 1);
+        assert!(dir.join("new.tmp").exists() && !dir.join("old.tmp").exists());
+        assert_eq!(purge_tmp(&dir.join("無い"), TMP_KEEP), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
