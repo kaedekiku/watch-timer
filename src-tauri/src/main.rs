@@ -1639,7 +1639,7 @@ fn pcm_from_bytes(bytes: &[u8]) -> Result<Vec<i16>, String> {
     if bytes.len() / 2 > MAX_PCM_SAMPLES {
         return Err("10 分より長い音源は、このアプリからは鳴らせません".into());
     }
-    Ok(bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
+    Ok(bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect())
 }
 
 /// 受け取った音のうち、もう使わないものを捨てる。残っている名前を返す
